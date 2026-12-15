@@ -208,14 +208,37 @@ def resolve_multi_source_files(
     allow_patterns: tuple[str, ...] | None = None,
 ) -> list[RemoteFileSpec]:
     """
-    并发探测 ModelScope（国内阿里云直连）、HuggingFace（代理/直连）与 HF-Mirror，
-    按实测响应延迟排序所有可用下载源，并为每个文件组装多源回退 URL 列表。
+    国内零等待极速策略：
+    1. 优先直连探测阿里云魔搭社区官方国内 CDN (`modelscope.cn`, 绕过代理直连 `cdn-lfs-cn-1.modelscope.cn`)；
+       一旦在亚秒级拿到完整清单立即直接开下（绝不阻塞死等海外 `huggingface.co` 连接超时），
+       并自动把 `hf-mirror.com` 与 `huggingface.co` 追加为单文件故障切换备选源；
+    2. 仅当 ModelScope 不可达时（如部分纯海外网络），才并发竞速 HuggingFace 与 HF-Mirror，首个成功后立即返回不等待慢线程。
     """
     eff_ms_repo = ms_repo_id or hf_repo_id
+    try:
+        _lat, ms_items = _fetch_modelscope_manifest(
+            eff_ms_repo, allow_patterns=allow_patterns, timeout=4.0
+        )
+        if ms_items:
+            specs: list[RemoteFileSpec] = []
+            for rel, sz, ms_url, ms_bp in ms_items:
+                q_rel = _quote_rel_path(rel)
+                fallback_urls: tuple[tuple[str, str, bool], ...] = (
+                    ("ModelScope 国内高速", ms_url, ms_bp),
+                    ("HF-Mirror 国内镜像", f"https://hf-mirror.com/{hf_repo_id}/resolve/main/{q_rel}", True),
+                    ("HuggingFace 官方", f"https://huggingface.co/{hf_repo_id}/resolve/main/{q_rel}", False),
+                )
+                specs.append(RemoteFileSpec(rel_path=rel, size=sz, urls=fallback_urls))
+            return specs
+    except Exception:
+        pass
+
     probes: list[tuple[str, Callable[[], tuple[float, list[tuple[str, int, str, bool]]]]]] = [
         (
-            "ModelScope 国内高速",
-            lambda: _fetch_modelscope_manifest(eff_ms_repo, allow_patterns=allow_patterns),
+            "HF-Mirror 国内镜像",
+            lambda: _fetch_hf_manifest(
+                hf_repo_id, endpoint="https://hf-mirror.com", bypass_proxy=True, allow_patterns=allow_patterns
+            ),
         ),
         (
             "HuggingFace 官方",
@@ -229,56 +252,35 @@ def resolve_multi_source_files(
                 hf_repo_id, endpoint="https://huggingface.co", bypass_proxy=True, allow_patterns=allow_patterns
             ),
         ),
-        (
-            "HF-Mirror 镜像",
-            lambda: _fetch_hf_manifest(
-                hf_repo_id, endpoint="https://hf-mirror.com", bypass_proxy=True, allow_patterns=allow_patterns
-            ),
-        ),
     ]
 
-    succeeded: list[tuple[float, str, list[tuple[str, int, str, bool]]]] = []
     errors: list[str] = []
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(probes)) as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(probes))
+    try:
         fut_map = {pool.submit(fn): label for label, fn in probes}
-        for fut in concurrent.futures.as_completed(fut_map):
+        for fut in concurrent.futures.as_completed(fut_map, timeout=8.0):
             label = fut_map[fut]
             try:
-                latency, items = fut.result()
-                # 国内直连 ModelScope CDN 大文件吞吐稳定高、无海外代理流量损耗，给 0.35s 优先级加权
-                score = latency - (0.35 if "ModelScope" in label else 0.0)
-                succeeded.append((score, label, items))
+                _latency, items = fut.result()
+                if items:
+                    specs = []
+                    for rel, sz, primary_u, primary_bp in items:
+                        q_rel = _quote_rel_path(rel)
+                        ms_u = f"https://modelscope.cn/models/{eff_ms_repo}/resolve/master/{q_rel}"
+                        urls_list = [
+                            (label, primary_u, primary_bp),
+                            ("ModelScope 国内高速", ms_u, True),
+                        ]
+                        specs.append(RemoteFileSpec(rel_path=rel, size=sz, urls=tuple(urls_list)))
+                    return specs
             except Exception as e:
                 errors.append(f"{label}: {e}")
+    except concurrent.futures.TimeoutError:
+        errors.append("探测下载源超时")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
-    if not succeeded:
-        raise RuntimeError("所有模型源均无法连接，请检查网络连接（" + " | ".join(errors[:2]) + "）")
-
-    succeeded.sort(key=lambda x: x[0])
-
-    # 以最优源的文件集为基准，合并其余成功源作为单文件级自动故障切换备选 URL
-    primary_items = succeeded[0][2]
-    alt_maps: list[tuple[str, dict[str, tuple[int, str, bool]]]] = []
-    for _sc, lbl, itms in succeeded:
-        alt_maps.append((lbl, {rel: (sz, u, bp) for rel, sz, u, bp in itms}))
-
-    specs: list[RemoteFileSpec] = []
-    for rel, primary_sz, _u0, _bp0 in primary_items:
-        url_candidates: list[tuple[str, str, bool]] = []
-        seen_urls: set[tuple[str, bool]] = set()
-        final_sz = primary_sz
-        for lbl, mp in alt_maps:
-            if rel in mp:
-                sz_i, u_i, bp_i = mp[rel]
-                if final_sz <= 0 and sz_i > 0:
-                    final_sz = sz_i
-                if (u_i, bp_i) not in seen_urls:
-                    seen_urls.add((u_i, bp_i))
-                    url_candidates.append((lbl, u_i, bp_i))
-        specs.append(RemoteFileSpec(rel_path=rel, size=final_sz, urls=tuple(url_candidates)))
-
-    return specs
+    raise RuntimeError("所有模型源均无法连接，请检查网络（" + " | ".join(errors[:2]) + "）")
 
 
 def _download_single_file_with_resume(
