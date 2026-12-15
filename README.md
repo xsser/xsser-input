@@ -87,11 +87,11 @@
 
 前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载单文件通用磁盘映像（支持 **macOS 12.0 Monterey 及以上**，Apple Silicon 与 Intel 双芯通用）：
 
-- **`xsser输入法-macOS-Universal-ARM-Intel.dmg`**（`~142 MB`，内置 Universal 2 原生启动器、双架构独立 Python 3.11 运行时与 `llama-server`，不捆绑臃肿的 8GB 权重包）
+- **`xsser-input-v5.2.0-macOS-Universal.dmg`**（`~142 MB`，内置 Universal 2 原生启动器、双架构独立 Python 3.11 运行时与 `llama-server`，不捆绑臃肿的 8GB 权重包）
 
 ### 安装与自动模型就绪步骤
 
-1. 下载并双击打开 **`xsser输入法-macOS-Universal-ARM-Intel.dmg`**，双击盘内的 **`双击安装xsser输入法.pkg`** 完成向导安装；
+1. 下载并双击打开 **`xsser-input-v5.2.0-macOS-Universal.dmg`**，双击盘内的 **`双击安装xsser输入法.pkg`** 完成向导安装；
 2. 首次启动会自动打开设置中心并检测本地模型：
    - **内置多源高速断点续传引擎 (`model_downloader.py`)**：自动并发测速 **阿里云 ModelScope 国内直连 CDN** 与 **HuggingFace / HF-Mirror**，国内无代理网络亦可免翻墙满速下载，单源抖动自动无感切换并支持 `HTTP 206 Range` 断点续传；
    - 默认自动拉取当前芯片对应的极速模型（Apple Silicon 为 `Qwen3-ASR-1.7B` + `Qwen3.5-4B`；Intel 为 `sherpa-onnx Qwen3-ASR-0.6B` + `Qwen3.5-4B GGUF`），也可在 **"模型与引擎"** 页自由选择下载 `Qwen3.5-0.8B`（仅 `~0.6 GB`）至 `Qwen3.8-27B` 任意档位；
