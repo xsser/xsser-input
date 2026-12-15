@@ -83,30 +83,25 @@
 
 ---
 
-## 📦 一键下载与安装（Releases）
+## 📦 一键下载与安装（内置全套千问离线模型 · 开箱即用）
 
-前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 选择适合你的安装包（支持 **macOS 12.0 Monterey 及以上**，Apple Silicon 与 Intel 通用）：
+前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载全离线通用安装包（支持 **macOS 12.0 Monterey 及以上**，Apple Silicon 与 Intel 双芯通用，**已完整内置双架构 Python 3.11 运行时与全套 `Qwen3-ASR` + `Qwen3.5-4B` 离线模型，装完即用，无需再联网下载任何模型**）：
 
-### 方式 A：全离线完整版（推荐 · 内置双芯运行时与全套千问离线模型，物理断网即装即用）
-
-> 由于完整离线包内置双架构独立 Python 3.11 与全套 `Qwen3-ASR` + `Qwen3.5-4B` 离线权重（总计约 `8.6 GB`），而 GitHub Releases 限制单个附件 `≤ 2 GiB`，Release 中提供了 **macOS 官方原生分卷磁盘映像**：
-> - `xsser-input-v5.2.0-macOS-Universal-Offline.dmg`（主卷）
-> - `xsser-input-v5.2.0-macOS-Universal-Offline.002.dmgpart` ~ `.005.dmgpart`（数据分卷）
-
-**双击图形安装步骤：**
-1. 将上述 `.dmg` 主卷与所有 `.dmgpart` 分卷下载到**同一个文件夹**（如 `~/Downloads`）；
-2. **直接双击第一个 `xsser-input-v5.2.0-macOS-Universal-Offline.dmg`** —— macOS Finder 会原生自动识别同目录下的分卷并挂载完整安装盘（无需任何终端合并命令）；
-3. 双击盘内的 **`双击安装xsser输入法.pkg`**，按向导完成安装即可！
-
-或者使用终端一行命令自动并发下载全部分卷、校验 `SHA-256` 并打开安装向导：
+### 方式一：一行命令自动下载、校验并打开安装向导（推荐）
 
 ```bash
 curl -fsSL https://github.com/xsser/xsser-input/releases/latest/download/install-offline.sh | bash
 ```
 
-### 方式 B：轻量单文件直装版（Lite 版 · 单文件 `< 400 MB`）
+### 方式二：浏览器下载分卷后直接双击安装
 
-如果目标 Mac 可正常联网，可直接下载单文件 **`xsser-input-v5.2.0-macOS-Universal-Lite.dmg`**，双击安装后在设置中心 **"模型与引擎"** 页按需点击 **"一键下载"** 拉取模型。
+> 因全离线一体包总体积为 `8.6 GB`（含全套离线模型），而 GitHub Releases 限制单个附件 `≤ 2 GiB`，Release 中采用 **macOS 官方原生分卷磁盘映像**：
+> - `xsser-input-v5.2.0-macOS-Universal-Offline.dmg`（主卷）
+> - `xsser-input-v5.2.0-macOS-Universal-Offline.002.dmgpart` ~ `.005.dmgpart`（数据分卷）
+
+1. 将上述 `.dmg` 主卷与 `.002` ~ `.005.dmgpart` 全部分卷下载到**同一个文件夹**（如 `~/Downloads`）；
+2. **直接双击第一个 `xsser-input-v5.2.0-macOS-Universal-Offline.dmg`** —— macOS Finder 会原生自动识别同目录下的分卷并挂载完整的 `8.6 GB` 离线安装盘（无需任何终端合并命令）；
+3. 双击盘内的 **`双击安装xsser输入法.pkg`**，按向导完成安装，装完即刻离线可用！
 
 ### 首次打开与本地权限说明
 
