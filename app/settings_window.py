@@ -61,6 +61,16 @@ PRIVACY_PANE_URLS: dict[str, str] = {
 
 MODEL_ID_4B_MLX = runtime_paths.DEFAULT_MLX_LLM_MODEL
 SELECTABLE_LLM_MODELS = runtime_paths.SELECTABLE_MLX_LLM_MODELS
+DOWNLOADABLE_ROW_KEYS: tuple[str, ...] = (
+    "mlx_asr",
+    "mlx_0_8b",
+    "mlx_2b",
+    "mlx_4b",
+    "mlx_9b",
+    "mlx_3_6_27b",
+    "mlx_3_8_27b",
+    "onnx_gguf",
+)
 
 
 def _ensure_avfoundation_loaded() -> Any | None:
@@ -869,7 +879,9 @@ class _SettingsDelegate(Foundation.NSObject):
         self._owner._handle_model_tier_changed()
 
     def onDownloadModel_(self, sender) -> None:
-        self._owner._handle_download_model(int(sender.tag()))
+        tag_idx = int(sender.tag())
+        if 0 <= tag_idx < len(DOWNLOADABLE_ROW_KEYS):
+            self._owner._start_download_by_key(DOWNLOADABLE_ROW_KEYS[tag_idx])
 
     def onCopyHistoryRow_(self, sender) -> None:
         self._owner._handle_copy_history_row()
@@ -907,6 +919,7 @@ class SettingsWindowController:
         on_sandbox_toggle: Callable[[], None] | None = None,
         on_vocab_changed: Callable[[], None] | None = None,
         on_hotkey_capture_changed: Callable[[bool], None] | None = None,
+        on_models_downloaded: Callable[[], None] | None = None,
     ) -> None:
         self._get_state = get_state
         self._get_config = get_config
@@ -917,6 +930,7 @@ class SettingsWindowController:
         self._on_sandbox_toggle = on_sandbox_toggle
         self._on_vocab_changed = on_vocab_changed
         self._on_hotkey_capture_changed = on_hotkey_capture_changed
+        self._on_models_downloaded = on_models_downloaded
 
         self._window = None
         self._delegate = _SettingsDelegate.alloc().initWithOwner_(self)
@@ -925,6 +939,8 @@ class SettingsWindowController:
         self._tab_views: list[Any] = []
         self._perm_timer = None
         self._downloading_model_keys: set[str] = set()
+        self._download_progress: dict[str, tuple[float, float, str]] = {}
+        self._download_failed_keys: set[str] = set()
         self._capturing_hotkey = False
         self._hotkey_monitor = None
         self._pending_capture_mod_kc: int | None = None
@@ -1635,14 +1651,14 @@ class SettingsWindowController:
         list_card.addSubview_(lt)
 
         model_rows = [
-            ("mlx_asr", "Qwen3-ASR-1.7B 语音主模型", "MLX", None),
-            ("mlx_0_8b", "Qwen3.5-0.8B 超轻纠错 (~0.6GB)", "MLX", 0),
-            ("mlx_2b", "Qwen3.5-2B 轻量纠错 (~1.6GB)", "MLX", 1),
-            ("mlx_4b", "Qwen3.5-4B 极速纠错 (~2.8GB 默认)", "MLX", 2),
-            ("mlx_9b", "Qwen3.5-9B 增强纠错 (~5.6GB)", "MLX", 3),
-            ("mlx_3_6_27b", "Qwen3.6-27B 专业纠错 (~15GB)", "MLX", 4),
-            ("mlx_3_8_27b", "Qwen3.8-27B 旗舰纠错 (~15GB 最新)", "MLX", 5),
-            ("onnx_gguf", "Intel 跨芯 Qwen3-ASR + Qwen3.5-4B", "ONNX+GGUF", None),
+            ("mlx_asr", "Qwen3-ASR-1.7B 语音主模型 (~3.5GB)", "MLX", 0),
+            ("mlx_0_8b", "Qwen3.5-0.8B 超轻纠错 (~0.6GB)", "MLX", 1),
+            ("mlx_2b", "Qwen3.5-2B 轻量纠错 (~1.6GB)", "MLX", 2),
+            ("mlx_4b", "Qwen3.5-4B 极速纠错 (~2.8GB 默认)", "MLX", 3),
+            ("mlx_9b", "Qwen3.5-9B 增强纠错 (~5.6GB)", "MLX", 4),
+            ("mlx_3_6_27b", "Qwen3.6-27B 专业纠错 (~15GB)", "MLX", 5),
+            ("mlx_3_8_27b", "Qwen3.8-27B 旗舰纠错 (~15GB 最新)", "MLX", 6),
+            ("onnx_gguf", "Intel 跨芯 Qwen3-ASR + Qwen3.5-4B", "ONNX+GGUF", 7),
         ]
         ry = 38.0
         row_h = 30.0
@@ -1678,16 +1694,19 @@ class SettingsWindowController:
                     symbol="arrow.down.circle",
                 )
                 dl_btn.setTag_(dl_idx)
-                dl_btn.setFrame_(Foundation.NSMakeRect(inner_w - 198.0, ry + 2.0, 102.0, 25.0))
+                dl_btn.setFrame_(Foundation.NSMakeRect(inner_w - 220.0, ry + 2.0, 102.0, 25.0))
                 dl_btn.setHidden_(True)
                 list_card.addSubview_(dl_btn)
                 self._refs[f"btn_dl_{mkey}"] = dl_btn
 
                 prog = AppKit.NSProgressIndicator.alloc().initWithFrame_(
-                    Foundation.NSMakeRect(inner_w - 198.0, ry + 7.0, 96.0, 16.0)
+                    Foundation.NSMakeRect(inner_w - 224.0, ry + 7.0, 100.0, 16.0)
                 )
                 prog.setStyle_(AppKit.NSProgressIndicatorStyleBar)
-                prog.setIndeterminate_(True)
+                prog.setIndeterminate_(False)
+                prog.setMinValue_(0.0)
+                prog.setMaxValue_(100.0)
+                prog.setDoubleValue_(0.0)
                 prog.setHidden_(True)
                 list_card.addSubview_(prog)
                 self._refs[f"prog_dl_{mkey}"] = prog
@@ -2008,8 +2027,18 @@ class SettingsWindowController:
             pill = self._refs[f"model_pill_{mkey}"]
             parent_w = pill.superview().bounds().size.width
             is_dl = mkey in self._downloading_model_keys
+            is_failed = (mkey in self._download_failed_keys) and not ready and not is_dl
             if is_dl:
-                self._set_pill_right_aligned(pill, "下载中", "indigo", parent_w - 16.0, pill.frame().origin.y)
+                pct, spd, _src = self._download_progress.get(mkey, (0.0, 0.0, ""))
+                if spd >= 0.1:
+                    badge_txt = f"{pct:.0f}% {spd:.1f}M/s"
+                elif pct > 0.0:
+                    badge_txt = f"下载 {pct:.0f}%"
+                else:
+                    badge_txt = "测速选源"
+                self._set_pill_right_aligned(pill, badge_txt, "indigo", parent_w - 16.0, pill.frame().origin.y)
+            elif is_failed:
+                self._set_pill_right_aligned(pill, "待重试", "orange", parent_w - 16.0, pill.frame().origin.y)
             else:
                 self._set_pill_right_aligned(
                     pill,
@@ -2023,12 +2052,22 @@ class SettingsWindowController:
             if dl_btn is not None and prog is not None:
                 if is_dl:
                     dl_btn.setHidden_(True)
+                    pct, _spd, _src = self._download_progress.get(mkey, (0.0, 0.0, ""))
+                    prog.setIndeterminate_(pct <= 1.0)
+                    if pct <= 1.0:
+                        prog.startAnimation_(None)
+                    else:
+                        prog.stopAnimation_(None)
+                        prog.setDoubleValue_(min(100.0, max(1.0, pct)))
                     prog.setHidden_(False)
-                    prog.startAnimation_(None)
                 else:
                     prog.stopAnimation_(None)
                     prog.setHidden_(True)
-                    dl_btn.setHidden_((hw.arch != "arm64") or ready)
+                    dl_btn.setTitle_("继续下载" if is_failed else "一键下载")
+                    # ARM64 显示 MLX 下载按钮与可选通用套件；Intel x86_64 优先显示 ONNX+GGUF 一键下载
+                    is_mlx_row = mkey != "onnx_gguf"
+                    hide_for_arch = (hw.arch != "arm64" and is_mlx_row)
+                    dl_btn.setHidden_(ready or hide_for_arch)
 
     def _refresh_history_table(self) -> None:
         items = list(self._get_history() or [])
@@ -2247,45 +2286,93 @@ class SettingsWindowController:
         )
         self._update_config({"post_process_model": repo_id})
         if not is_ready and runtime_paths.get_cpu_arch() == "arm64":
-            self._handle_download_model(idx, auto_switch_repo=repo_id)
+            self._start_download_by_key(mkey, auto_switch_repo=repo_id)
         else:
             self._refresh_models_tab()
+            if self._on_models_downloaded is not None:
+                self._on_models_downloaded()
 
-    def _handle_download_model(self, model_idx: int, auto_switch_repo: str | None = None) -> None:
-        if not (0 <= model_idx < len(SELECTABLE_LLM_MODELS)):
+    def ensure_models_downloading(self, keys: list[str]) -> None:
+        """新电脑首次打开软件尚无本地基础模型时，按顺序自动触发多源高速下载并在完成后热加载上线。"""
+        clean_keys = [k for k in keys if k and k not in self._downloading_model_keys]
+        if not clean_keys:
             return
-        mkey, _mlabel, repo_id, rel_dir = SELECTABLE_LLM_MODELS[model_idx]
+        for k in clean_keys:
+            self._downloading_model_keys.add(k)
+            self._download_failed_keys.discard(k)
+            self._download_progress[k] = (0.5, 0.0, "排队中")
+        AppHelper.callAfter(self._refresh_models_tab)
+
+        def _seq_worker() -> None:
+            from model_downloader import download_model_by_key
+
+            any_ok = False
+            for k in clean_keys:
+                try:
+                    def _on_prog(pct: float, spd: float, src: str, _fn: str, _key: str = k) -> None:
+                        self._download_progress[_key] = (pct, spd, src)
+                        AppHelper.callAfter(self._refresh_models_tab)
+
+                    print(f"⬇️  开始自动下载离线模型 [{k}] (ModelScope 国内高速 / HuggingFace 多源自动竞速)...", flush=True)
+                    dst = download_model_by_key(k, on_progress=_on_prog)
+                    print(f"✅ 离线模型 [{k}] 下载并校验完成: {dst}", flush=True)
+                    any_ok = True
+                except Exception as e:
+                    print(f"❌ 下载离线模型 [{k}] 失败: {e}", flush=True)
+                    self._download_failed_keys.add(k)
+                finally:
+                    self._downloading_model_keys.discard(k)
+                    self._download_progress.pop(k, None)
+                    AppHelper.callAfter(self._refresh_models_tab)
+
+            if any_ok and self._on_models_downloaded is not None:
+                AppHelper.callAfter(self._on_models_downloaded)
+
+        threading.Thread(target=_seq_worker, name="xsser-dl-bootstrap", daemon=True).start()
+
+    def _start_download_by_key(self, mkey: str, auto_switch_repo: str | None = None) -> None:
         if mkey in self._downloading_model_keys:
             return
         self._downloading_model_keys.add(mkey)
+        self._download_failed_keys.discard(mkey)
+        self._download_progress[mkey] = (0.5, 0.0, "测速选源")
         self._refresh_models_tab()
 
+        target_llm_repo: str | None = auto_switch_repo
+        if target_llm_repo is None:
+            for item_key, _lbl, repo_id, _rel in SELECTABLE_LLM_MODELS:
+                if item_key == mkey:
+                    target_llm_repo = repo_id
+                    break
+
         def _worker() -> None:
+            from model_downloader import download_model_by_key
+
             ok = False
             try:
-                from huggingface_hub import snapshot_download
+                def _on_prog(pct: float, spd: float, src: str, _fn: str) -> None:
+                    self._download_progress[mkey] = (pct, spd, src)
+                    AppHelper.callAfter(self._refresh_models_tab)
 
-                target_dir = runtime_paths.get_user_data_dir() / "models" / rel_dir
-                target_dir.parent.mkdir(parents=True, exist_ok=True)
-                snapshot_download(
-                    repo_id=repo_id,
-                    local_dir=str(target_dir),
-                )
+                print(f"⬇️  开始多源断点续传下载模型 [{mkey}] ...", flush=True)
+                dst = download_model_by_key(mkey, on_progress=_on_prog)
+                print(f"✅ 模型 [{mkey}] 下载并完整性校验成功: {dst}", flush=True)
                 ok = True
             except Exception as e:
-                print(f"后台下载模型 {repo_id} 失败: {e}", flush=True)
+                print(f"❌ 后台下载模型 [{mkey}] 失败: {e}", flush=True)
+                self._download_failed_keys.add(mkey)
             finally:
                 self._downloading_model_keys.discard(mkey)
-                if ok:
-                    target_repo = auto_switch_repo or repo_id
-                    AppHelper.callAfter(
-                        lambda: (
-                            self._update_config({"post_process_model": target_repo}),
-                            self._refresh_models_tab(),
-                        )
-                    )
-                else:
-                    AppHelper.callAfter(self._refresh_models_tab)
+                self._download_progress.pop(mkey, None)
+
+                def _finish_ui() -> None:
+                    if ok and target_llm_repo:
+                        self._update_config({"post_process_model": target_llm_repo})
+                    self._refresh_models_tab()
+                    if ok and self._on_models_downloaded is not None:
+                        self._on_models_downloaded()
+
+                AppHelper.callAfter(_finish_ui)
 
         threading.Thread(target=_worker, name=f"xsser-dl-{mkey}", daemon=True).start()
 

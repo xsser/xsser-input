@@ -30,12 +30,14 @@ FINAL_DMG="$DIST_DIR/xsser输入法-macOS-Universal-ARM-Intel.dmg"
 APP_ONLY=0
 SKIP_DMG=0
 ALLOW_PARTIAL=0
+BUNDLE_MODELS=0
 
 for arg in "$@"; do
     case "$arg" in
         --app-only)      APP_ONLY=1 ;;
         --skip-dmg)      SKIP_DMG=1 ;;
         --allow-partial) ALLOW_PARTIAL=1 ;;
+        --bundle-models) BUNDLE_MODELS=1 ;;
         -h|--help)
             sed -n '2,9p' "$0"
             exit 0
@@ -165,9 +167,16 @@ HAS_ARM_PY=0;   check_required "ARM64 独立 Python 运行时" "$BUILD_DIR/runti
 HAS_X64_PY=0;   check_required "Intel x86_64 独立 Python 运行时" "$BUILD_DIR/runtime/x86_64/python/lib/libpython3.11.dylib" && HAS_X64_PY=1 || true
 HAS_ARM_BIN=0;  check_required "ARM64 llama-server" "$BUILD_DIR/bin/arm64/llama-server" && HAS_ARM_BIN=1 || true
 HAS_X64_BIN=0;  check_required "Intel x86_64 llama-server" "$BUILD_DIR/bin/x86_64/llama-server" && HAS_X64_BIN=1 || true
-HAS_MLX_MOD=0;  check_required "MLX 离线模型目录" "$BUILD_DIR/models/mlx" && HAS_MLX_MOD=1 || true
-HAS_ONNX_MOD=0; check_required "ONNX 离线模型目录" "$BUILD_DIR/models/onnx" && HAS_ONNX_MOD=1 || true
-HAS_GGUF_MOD=0; check_required "GGUF 离线模型目录" "$BUILD_DIR/models/gguf" && HAS_GGUF_MOD=1 || true
+HAS_MLX_MOD=0
+HAS_ONNX_MOD=0
+HAS_GGUF_MOD=0
+if [[ "$BUNDLE_MODELS" -eq 1 ]]; then
+    check_required "MLX 离线模型目录" "$BUILD_DIR/models/mlx" && HAS_MLX_MOD=1 || true
+    check_required "ONNX 离线模型目录" "$BUILD_DIR/models/onnx" && HAS_ONNX_MOD=1 || true
+    check_required "GGUF 离线模型目录" "$BUILD_DIR/models/gguf" && HAS_GGUF_MOD=1 || true
+else
+    log "默认构建轻量安装包 (不含 8.6GB 模型权重，安装后在后台多源高速按需下载)"
+fi
 
 # ==============================================================================
 # 2. 组装 dist/千问语音输入.app

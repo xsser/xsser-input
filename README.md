@@ -37,8 +37,8 @@
 
 > [!TIP]
 > **三步独立验证零出网（Zero-Egress Verification）**
-> 1. 在 macOS 上开启 **LuLu** 或 **Little Snitch** 网络监控（或直接**关闭 Wi-Fi / 拔掉网线**）；
-> 2. 双击安装运行 `xsser输入法.app`（使用全离线完整版安装包）；
+> 1. 双击安装 `xsser输入法.app` 并在 **"模型与引擎"** 页一键拉取完本地模型（内置阿里云 ModelScope 国内高速 CDN + HuggingFace 多源断点续传，国内免代理解锁满速下载）；
+> 2. 下载完成后，在 macOS 上开启 **LuLu** / **Little Snitch** 网络监控（或直接**关闭 Wi-Fi / 拔掉网线**）；
 > 3. 进行任意中英混输语音识别与全文纠错 —— 外部出站网络连接数恒为 **`0`**。
 
 ---
@@ -83,25 +83,19 @@
 
 ---
 
-## 📦 一键下载与安装（内置全套千问离线模型 · 开箱即用）
+## 📦 一键下载与安装（轻量通用安装包 · 仅 ~142 MB）
 
-前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载全离线通用安装包（支持 **macOS 12.0 Monterey 及以上**，Apple Silicon 与 Intel 双芯通用，**已完整内置双架构 Python 3.11 运行时与全套 `Qwen3-ASR` + `Qwen3.5-4B` 离线模型，装完即用，无需再联网下载任何模型**）：
+前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载单文件通用磁盘映像（支持 **macOS 12.0 Monterey 及以上**，Apple Silicon 与 Intel 双芯通用）：
 
-### 方式一：一行命令自动下载、校验并打开安装向导（推荐）
+- **`xsser输入法-macOS-Universal-ARM-Intel.dmg`**（`~142 MB`，内置 Universal 2 原生启动器、双架构独立 Python 3.11 运行时与 `llama-server`，不捆绑臃肿的 8GB 权重包）
 
-```bash
-curl -fsSL https://github.com/xsser/xsser-input/releases/latest/download/install-offline.sh | bash
-```
+### 安装与自动模型就绪步骤
 
-### 方式二：浏览器下载分卷后直接双击安装
-
-> 因全离线一体包总体积为 `8.6 GB`（含全套离线模型），而 GitHub Releases 限制单个附件 `≤ 2 GiB`，Release 中采用 **macOS 官方原生分卷磁盘映像**：
-> - `xsser-input-v5.2.0-macOS-Universal-Offline.dmg`（主卷）
-> - `xsser-input-v5.2.0-macOS-Universal-Offline.002.dmgpart` ~ `.005.dmgpart`（数据分卷）
-
-1. 将上述 `.dmg` 主卷与 `.002` ~ `.005.dmgpart` 全部分卷下载到**同一个文件夹**（如 `~/Downloads`）；
-2. **直接双击第一个 `xsser-input-v5.2.0-macOS-Universal-Offline.dmg`** —— macOS Finder 会原生自动识别同目录下的分卷并挂载完整的 `8.6 GB` 离线安装盘（无需任何终端合并命令）；
-3. 双击盘内的 **`双击安装xsser输入法.pkg`**，按向导完成安装，装完即刻离线可用！
+1. 下载并双击打开 **`xsser输入法-macOS-Universal-ARM-Intel.dmg`**，双击盘内的 **`双击安装xsser输入法.pkg`** 完成向导安装；
+2. 首次启动会自动打开设置中心并检测本地模型：
+   - **内置多源高速断点续传引擎 (`model_downloader.py`)**：自动并发测速 **阿里云 ModelScope 国内直连 CDN** 与 **HuggingFace / HF-Mirror**，国内无代理网络亦可免翻墙满速下载，单源抖动自动无感切换并支持 `HTTP 206 Range` 断点续传；
+   - 默认自动拉取当前芯片对应的极速模型（Apple Silicon 为 `Qwen3-ASR-1.7B` + `Qwen3.5-4B`；Intel 为 `sherpa-onnx Qwen3-ASR-0.6B` + `Qwen3.5-4B GGUF`），也可在 **"模型与引擎"** 页自由选择下载 `Qwen3.5-0.8B`（仅 `~0.6 GB`）至 `Qwen3.8-27B` 任意档位；
+   - 模型下载校验完成后**自动热挂载上线（无需重启）**，永久驻留本机 `~/Library/Application Support/XsserInput/models/`，后续使用 **100% 物理离线零联网**！
 
 ### 首次打开与本地权限说明
 

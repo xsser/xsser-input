@@ -179,10 +179,57 @@ def get_model_search_roots() -> list[Path]:
     return roots
 
 
+def is_valid_model_asset(cand: Path) -> bool:
+    """
+    严格校验本地模型文件或目录的完整性，防止未下载完的半截残缺目录被误判为已就绪导致加载崩溃。
+    """
+    if not cand.exists():
+        return False
+    if cand.is_file():
+        if cand.name.endswith(".part"):
+            return False
+        if cand.suffix.lower() == ".gguf":
+            try:
+                if cand.stat().st_size < 50_000_000:
+                    return False
+                with cand.open("rb") as fh:
+                    return fh.read(4) == b"GGUF"
+            except OSError:
+                return False
+        return cand.stat().st_size > 0
+
+    if cand.is_dir():
+        if (cand / ".downloading").exists():
+            return False
+        try:
+            # 目录下存在未转正的 .part 分片说明上次下载未完成
+            if any(p.name.endswith(".part") for p in cand.iterdir()):
+                return False
+        except OSError:
+            return False
+        # ONNX 模型目录校验
+        if (cand / "conv_frontend.onnx").is_file():
+            has_enc = (cand / "encoder.int8.onnx").is_file() or (cand / "encoder.onnx").is_file()
+            has_dec = (cand / "decoder.int8.onnx").is_file() or (cand / "decoder.onnx").is_file()
+            return has_enc and has_dec
+        # GGUF 目录校验
+        ggufs = [g for g in cand.glob("*.gguf") if g.is_file() and g.stat().st_size >= 50_000_000]
+        if ggufs:
+            return True
+        # MLX / HuggingFace 模型目录校验：必须含 config.json 且至少有 1 个非空 .safetensors 实体文件
+        if (cand / "config.json").is_file():
+            weights = [
+                w for w in cand.glob("*.safetensors")
+                if w.exists() and w.stat().st_size >= 1_000_000
+            ]
+            return len(weights) > 0
+    return False
+
+
 def find_bundled_or_cached_model(rel_subpath: str, hf_repo_id: str | None = None) -> Path | None:
     for root in get_model_search_roots():
         cand = root / rel_subpath
-        if cand.exists():
+        if is_valid_model_asset(cand):
             return cand
 
     if hf_repo_id:
@@ -194,8 +241,9 @@ def find_bundled_or_cached_model(rel_subpath: str, hf_repo_id: str | None = None
                 key=lambda x: x.stat().st_mtime,
                 reverse=True,
             )
-            if snaps:
-                return snaps[0]
+            for snap in snaps:
+                if is_valid_model_asset(snap):
+                    return snap
     return None
 
 
@@ -218,8 +266,14 @@ DEFAULT_MLX_LLM_MODEL = "mlx-community/Qwen3.5-4B-4bit"
 DEFAULT_MLX_LLM_REL_DIR = "mlx/Qwen3.5-4B-4bit"
 DEFAULT_GGUF_LLM_MODEL = "gguf/Qwen3.5-4B-Q4_K_M.gguf"
 LEGACY_DEFAULT_MLX_LLM_MODELS: frozenset[str] = frozenset({
+    "mlx-community/Qwen3-1.7B-4bit",
+    "mlx/Qwen3-1.7B-4bit",
     "mlx-community/Qwen3-4B-Instruct-2507-4bit",
     "mlx/Qwen3-4B-Instruct-2507-4bit",
+    "mlx-community/Qwen3-8B-4bit",
+    "mlx/Qwen3-8B-4bit",
+    "mlx-community/Qwen3-14B-4bit",
+    "mlx/Qwen3-14B-4bit",
 })
 LEGACY_DEFAULT_GGUF_LLM_MODELS: frozenset[str] = frozenset({
     "gguf/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
@@ -267,8 +321,8 @@ def detect_hardware_profile() -> HardwareProfile:
         except Exception:
             has_mlx_pkg = False
 
-        if has_mlx_pkg and mlx_asr is not None:
-            # 默认统一采用最新一代轻量内置模型 Qwen3.5-4B-4bit，其他档位由用户在设置中心按需选择/下载
+        if has_mlx_pkg:
+            # Apple Silicon 默认统一推荐 MLX 后端（若模型尚未下载，设置中心支持多源高速一键下载）
             return HardwareProfile(
                 arch=arch,
                 ram_gb=round(ram_gb, 1),

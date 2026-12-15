@@ -1834,8 +1834,49 @@ def _activate_after_model_load() -> None:
     )
 
 
+def _missing_required_model_keys() -> list[str]:
+    """检测当前硬件后端必需的基础离线模型是否已在本地就绪；返回尚需下载的键值列表。"""
+    cfg = _pipeline.get_config() if _pipeline is not None else _read_config_direct()
+    backend = str(cfg.get("backend", "auto")).strip().lower()
+    if backend == "auto":
+        backend = runtime_paths.detect_hardware_profile().recommended_backend
+
+    missing: list[str] = []
+    if backend == "mlx":
+        if (
+            runtime_paths.find_bundled_or_cached_model(
+                "mlx/Qwen3-ASR-1.7B-bf16", hf_repo_id="mlx-community/Qwen3-ASR-1.7B-bf16"
+            )
+            is None
+        ):
+            missing.append("mlx_asr")
+        if bool(cfg.get("post_process_enabled", True)):
+            llm_spec = str(cfg.get("post_process_model") or runtime_paths.DEFAULT_MLX_LLM_MODEL).strip()
+            matched_key = "mlx_4b"
+            matched_repo = runtime_paths.DEFAULT_MLX_LLM_MODEL
+            matched_rel = runtime_paths.DEFAULT_MLX_LLM_REL_DIR
+            for item_key, _lbl, repo_id, rel_dir in runtime_paths.SELECTABLE_MLX_LLM_MODELS:
+                if llm_spec == repo_id or llm_spec == rel_dir or repo_id.split("/")[-1].lower() in llm_spec.lower():
+                    matched_key, matched_repo, matched_rel = item_key, repo_id, rel_dir
+                    break
+            if runtime_paths.find_bundled_or_cached_model(matched_rel, hf_repo_id=matched_repo) is None:
+                missing.append(matched_key)
+    else:
+        has_onnx = (
+            runtime_paths.find_bundled_or_cached_model("onnx/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25")
+            is not None
+        )
+        has_gguf = (
+            not bool(cfg.get("post_process_enabled", True))
+            or runtime_paths.find_bundled_or_cached_model(runtime_paths.DEFAULT_GGUF_LLM_MODEL) is not None
+        )
+        if not (has_onnx and has_gguf):
+            missing.append("onnx_gguf")
+    return missing
+
+
 def _background_load_models() -> None:
-    global _pipeline, _shutting_down, _exit_code, _current_status
+    global _pipeline, _shutting_down, _exit_code, _current_status, _model_loading_started
     try:
         pipeline = ASRPipeline(runtime_paths.get_config_path())
         pipeline.load_and_warmup(warmup=True)
@@ -1849,9 +1890,41 @@ def _background_load_models() -> None:
         AppHelper.callAfter(_activate_after_model_load)
     except Exception as e:
         print(f"模型加载失败: {e}", flush=True)
+        _model_loading_started = False
         _current_status = "loading"
         if _ui is not None:
-            _ui.show_warning(f"本地模型加载失败: {type(e).__name__}", duration=3.0)
+            _ui.show_warning(f"本地模型未就绪，请在设置中心下载模型 ({type(e).__name__})", duration=3.0)
+
+
+def _kickoff_model_load_or_auto_download(*, open_models_tab_if_missing: bool = False) -> None:
+    """若本地基础模型已就绪则立即加载；若新电脑首次安装尚未下载模型，则自动启动多源高速下载并在完成后自动热加载。"""
+    global _current_status
+    if _shutting_down:
+        return
+    missing = _missing_required_model_keys()
+    if missing:
+        _current_status = "loading" if _tap_ready else "needs_permission"
+        if _ui is not None and _tap_ready:
+            _ui.show_loading("正在高速下载离线模型...", show_hud=False)
+        if _settings_ctrl is not None:
+            print(f"检测到新环境尚缺本地基础离线模型 {missing}，已自动启动多源高速断点续传下载...", flush=True)
+            _settings_ctrl.ensure_models_downloading(missing)
+            if open_models_tab_if_missing and _tap_ready:
+                _settings_ctrl.show(initial_tab=3)
+        return
+    if _tap_ready and not _model_loading_started:
+        _kickoff_model_load_once()
+
+
+def _on_models_downloaded() -> None:
+    """设置中心下载完任意模型后的回调：若此前等待基础模型则自动热加载上线；若已在运行则通知管线热切换。"""
+    if _pipeline is not None:
+        try:
+            _pipeline.reload_if_changed(verbose=True)
+        except Exception:
+            pass
+    if not _model_ready and _tap_ready:
+        _kickoff_model_load_or_auto_download(open_models_tab_if_missing=False)
 
 
 def _kickoff_model_load_once() -> None:
@@ -1901,11 +1974,11 @@ def _on_main_tick() -> None:
         if (now_m - _last_perm_probe_mono) >= 1.5:
             _last_perm_probe_mono = now_m
             if _create_event_tap_locked_install(enable_now=_model_ready):
-                print("检测到系统权限已就绪，自动热挂载全局快捷键并启动模型加载！", flush=True)
+                print("检测到系统权限已就绪，自动热挂载全局快捷键并检查本地离线模型！", flush=True)
                 if _settings_ctrl is not None:
                     _settings_ctrl.refresh_all()
                 if not _model_loading_started:
-                    _kickoff_model_load_once()
+                    _kickoff_model_load_or_auto_download(open_models_tab_if_missing=True)
                 elif _model_ready:
                     _activate_after_model_load()
     elif _need_rebuild:
@@ -2223,6 +2296,7 @@ def main(argv: list[str] | None = None) -> None:
             on_sandbox_toggle=_on_sandbox_toggle,
             on_vocab_changed=_on_vocab_changed,
             on_hotkey_capture_changed=_set_hotkey_capture_active,
+            on_models_downloaded=_on_models_downloaded,
         )
 
         if not tap_ok:
@@ -2231,14 +2305,18 @@ def main(argv: list[str] | None = None) -> None:
                 "尚未授予辅助功能/输入监控权限，已打开设置中心引导授权（授权后自动热挂载，无需重启）。",
                 flush=True,
             )
+            missing_boot = _missing_required_model_keys()
+            if missing_boot:
+                _settings_ctrl.ensure_models_downloading(missing_boot)
             _settings_ctrl.show(initial_tab=0)
         else:
             print(
-                f"全局 event tap 创建成功 (PID {os.getpid()})，开始后台加载本地离线模型 ...",
+                f"全局 event tap 创建成功 (PID {os.getpid()})，正在检查并加载本地离线模型 ...",
                 flush=True,
             )
-            _kickoff_model_load_once()
-            if args.open_settings or not args.background:
+            missing_boot = _missing_required_model_keys()
+            _kickoff_model_load_or_auto_download(open_models_tab_if_missing=True)
+            if not missing_boot and (args.open_settings or not args.background):
                 _settings_ctrl.show(initial_tab=0)
 
         if _shutting_down:
