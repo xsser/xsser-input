@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh_CN</string>
+        <string>en</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>xsser输入法</string>
+    <key>CFBundleDisplayName</key>
+    <string>xsser输入法</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.xsser.inputmethod</string>
+    <key>CFBundleExecutable</key>
+    <string>XsserInput</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleShortVersionString</key>
+    <string>5.2.0</string>
+    <key>CFBundleVersion</key>
+    <string>520</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>xsser输入法需要使用麦克风在本地离线识别您的语音并实时转为文字（语音数据完全在本地处理，绝不上传云端）。</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>xsser输入法需要辅助控制权限以将识别纠错后的文字自动输入到当前光标处。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>xsser输入法在部分硬件模式下仅通过本机回环地址 (127.0.0.1) 与内置离线纠错引擎通信，绝不连接外部网络。</string>
+</dict>
+</plist>

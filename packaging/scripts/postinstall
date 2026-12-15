@@ -1,0 +1,135 @@
+#!/bin/bash
+# xsser输入法 postinstall 脚本（由 macOS Installer 以 root 执行）
+# 负责修正权限、清理隔离属性、创建 /usr/local/bin/voice、初始化/合并安全词库、注册开机自启并唤起权限引导界面。
+
+set -u
+
+APP_PATH="/Applications/xsser输入法.app"
+EXEC_PATH="$APP_PATH/Contents/MacOS/XsserInput"
+CLI_BIN="/usr/local/bin/voice"
+LAUNCHD_LABEL="com.xsser.inputmethod"
+
+log() {
+    echo "[XsserInput postinstall] $*"
+}
+
+resolve_console_user() {
+    local u=""
+    u="$(stat -f "%Su" /dev/console 2>/dev/null || true)"
+    if [[ -z "$u" || "$u" == "root" || "$u" == "loginwindow" ]]; then
+        u="${USER:-}"
+    fi
+    if [[ -z "$u" || "$u" == "root" || "$u" == "loginwindow" ]]; then
+        echo ""
+        return
+    fi
+    echo "$u"
+}
+
+resolve_user_home() {
+    local u="$1"
+    local h=""
+    h="$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+    if [[ -z "$h" || ! -d "$h" ]]; then
+        h="/Users/$u"
+    fi
+    echo "$h"
+}
+
+if [[ -d "$APP_PATH" ]]; then
+    chown -R root:wheel "$APP_PATH" 2>/dev/null || true
+    chmod -R a+rX "$APP_PATH" 2>/dev/null || true
+    chmod 755 "$EXEC_PATH" 2>/dev/null || true
+    chmod 755 "$APP_PATH/Contents/Resources/runtime/"*/python/bin/* 2>/dev/null || true
+    chmod 755 "$APP_PATH/Contents/Resources/bin/"*/llama-server 2>/dev/null || true
+    /usr/bin/xattr -cr "$APP_PATH" 2>/dev/null || true
+
+    LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [[ -x "$LSREG" ]]; then
+        "$LSREG" -f "$APP_PATH" >/dev/null 2>&1 || true
+    fi
+    log "已完成应用权限修正与 LaunchServices 注册: $APP_PATH"
+fi
+
+mkdir -p /usr/local/bin 2>/dev/null || true
+cat > "$CLI_BIN" << 'EOF'
+#!/bin/bash
+exec "/Applications/xsser输入法.app/Contents/MacOS/XsserInput" --cli "$@"
+EOF
+chmod 755 "$CLI_BIN" 2>/dev/null || true
+chown root:wheel "$CLI_BIN" 2>/dev/null || true
+log "已创建命令行入口: $CLI_BIN"
+
+CONSOLE_USER="$(resolve_console_user)"
+if [[ -z "$CONSOLE_USER" ]]; then
+    exit 0
+fi
+
+CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
+CONSOLE_HOME="$(resolve_user_home "$CONSOLE_USER")"
+if [[ -z "$CONSOLE_UID" || ! -d "$CONSOLE_HOME" ]]; then
+    exit 0
+fi
+
+USER_DATA_DIR="$CONSOLE_HOME/Library/Application Support/XsserInput"
+USER_LOG_DIR="$CONSOLE_HOME/Library/Logs/XsserInput"
+LAUNCH_AGENTS_DIR="$CONSOLE_HOME/Library/LaunchAgents"
+PLIST_PATH="$LAUNCH_AGENTS_DIR/${LAUNCHD_LABEL}.plist"
+
+mkdir -p "$USER_DATA_DIR" "$USER_LOG_DIR" "$LAUNCH_AGENTS_DIR" 2>/dev/null || true
+chown -R "$CONSOLE_USER:staff" "$USER_DATA_DIR" "$USER_LOG_DIR" 2>/dev/null || true
+chown "$CONSOLE_USER:staff" "$LAUNCH_AGENTS_DIR" 2>/dev/null || true
+
+cat > "$PLIST_PATH" << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${LAUNCHD_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${EXEC_PATH}</string>
+        <string>--background</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>${USER_LOG_DIR}/voiceinput.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>${USER_LOG_DIR}/voiceinput.err.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>LANG</key>
+        <string>en_US.UTF-8</string>
+        <key>LC_CTYPE</key>
+        <string>en_US.UTF-8</string>
+    </dict>
+</dict>
+</plist>
+EOF
+
+chown "$CONSOLE_USER:staff" "$PLIST_PATH" 2>/dev/null || true
+chmod 644 "$PLIST_PATH" 2>/dev/null || true
+
+if [[ "$CONSOLE_UID" -ge 500 ]] 2>/dev/null; then
+    /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootout "gui/$CONSOLE_UID/${LAUNCHD_LABEL}" 2>/dev/null || true
+    /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl enable "gui/$CONSOLE_UID/${LAUNCHD_LABEL}" 2>/dev/null || true
+    /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootstrap "gui/$CONSOLE_UID" "$PLIST_PATH" 2>/dev/null || true
+    log "已通过 launchctl asuser bootstrap 启动后台服务 gui/$CONSOLE_UID/${LAUNCHD_LABEL}"
+
+    (
+        sleep 1.2
+        /usr/bin/su - "$CONSOLE_USER" -c 'open "/Applications/xsser输入法.app"' >/dev/null 2>&1 || true
+    ) >/dev/null 2>&1 </dev/null &
+fi
+
+exit 0

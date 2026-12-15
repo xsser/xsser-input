@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg-tile" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070B16"/>
+      <stop offset="52%" stop-color="#0D1830"/>
+      <stop offset="100%" stop-color="#13264A"/>
+    </linearGradient>
+    <radialGradient id="aura-emerald" cx="256" cy="236" r="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#06B6D4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#070B16" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shield-rim" x1="120" y1="88" x2="392" y2="436" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="48%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="shield-core" x1="256" y1="108" x2="256" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1428"/>
+      <stop offset="100%" stop-color="#070C1A"/>
+    </linearGradient>
+    <linearGradient id="wave-center" x1="256" y1="148" x2="256" y2="352" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6EE7B7"/>
+      <stop offset="45%" stop-color="#ECFEFF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="wave-side" x1="256" y1="176" x2="256" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="tile-border" x1="36" y1="36" x2="476" y2="476" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.38"/>
+      <stop offset="50%" stop-color="#10B981" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS Rounded Tile Ground -->
+  <rect id="tile-base" x="28" y="28" width="456" height="456" rx="106" fill="url(#bg-tile)"/>
+  <rect id="tile-aura" x="28" y="28" width="456" height="456" rx="106" fill="url(#aura-emerald)"/>
+  <rect id="tile-rim" x="30" y="30" width="452" height="452" rx="104" fill="none" stroke="url(#tile-border)" stroke-width="3"/>
+
+  <!-- Subtle Geometric Grid Ring (Air-Gap Boundary) -->
+  <circle id="airgap-orbit" cx="256" cy="252" r="184" fill="none" stroke="#38BDF8" stroke-opacity="0.09" stroke-width="2" stroke-dasharray="6 10"/>
+
+  <!-- Outer Cyber-Vault Shield + Inner Cutout via evenodd -->
+  <path id="vault-shield-body"
+        d="M 256 104 L 382 146 L 382 262 C 382 342 328 398 256 426 C 184 398 130 342 130 262 L 130 146 Z"
+        fill="url(#shield-core)"/>
+  <path id="vault-shield-ring"
+        fill-rule="evenodd"
+        d="M 256 84
+           L 400 132
+           L 400 262
+           C 400 354 338 416 256 446
+           C 174 416 112 354 112 262
+           L 112 132
+           Z
+           M 256 107
+           L 379 148
+           L 379 261
+           C 379 339 326 394 256 422
+           C 186 394 133 339 133 261
+           L 133 148
+           Z"
+        fill="url(#shield-rim)"/>
+
+  <!-- 5-Bar Precision Harmonic Voice Capsules Inside the Vault -->
+  <rect id="wave-l2" x="165" y="226" width="22" height="56" rx="11" fill="url(#wave-side)" opacity="0.86"/>
+  <rect id="wave-l1" x="205" y="192" width="24" height="124" rx="12" fill="url(#wave-side)"/>
+  <rect id="wave-c0" x="243" y="154" width="26" height="200" rx="13" fill="url(#wave-center)"/>
+  <rect id="wave-r1" x="283" y="192" width="24" height="124" rx="12" fill="url(#wave-side)"/>
+  <rect id="wave-r2" x="325" y="226" width="22" height="56" rx="11" fill="url(#wave-side)" opacity="0.86"/>
+
+  <!-- Top Local-Only Status Pip (Emerald Lock Node) -->
+  <circle id="local-node" cx="256" cy="128" r="6" fill="#34D399"/>
+</svg>

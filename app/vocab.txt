@@ -1,0 +1,379 @@
+# xsser输入法 — 高信噪比网络安全、红蓝对抗与 AI 编程高频热词表
+# 用于 Stage 1 声学前缀树偏置、跨语种音素对齐与 Stage 2 全文自检规范化
+# 修改后无需重启，按文件 mtime 自动热加载
+
+# 红蓝对抗、渗透测试与 C2 武器库（高优先级）
+Pentest
+Pentesting
+Pentester
+CyberStrike
+Cobalt Strike
+CrowdStrike
+Red Team
+Blue Team
+Purple Team
+Metasploit
+Meterpreter
+Sliver
+Havoc
+Mythic
+Brute Ratel
+Beacon
+BOF
+Mimikatz
+BloodHound
+SharpHound
+Impacket
+NetExec
+CrackMapExec
+Responder
+Rubeus
+Certipy
+Chisel
+frp
+ligolo-ng
+Proxychains
+Evilginx
+Gophish
+
+# Web 安全、漏洞挖掘、测绘与 Bug Bounty 工具
+Burp Suite
+Caido
+Yakit
+Xray
+Afrog
+Nuclei
+Nmap
+Masscan
+SQLMap
+ffuf
+feroxbuster
+dirsearch
+Gobuster
+Subfinder
+Amass
+Katana
+Interactsh
+fscan
+ARL
+FOFA
+Shodan
+Censys
+ZoomEye
+Wireshark
+tcpdump
+mitmproxy
+CyberChef
+HackerOne
+Bugcrowd
+
+# 漏洞类型、利用载荷与代码审计
+0-day
+1-day
+N-day
+CVE
+CNVD
+CNNVD
+CVSS
+CWE
+OWASP
+PoC
+EXP
+Exploit
+Payload
+Shellcode
+Webshell
+Godzilla
+Behinder
+AntSword
+Neo-reGeorg
+Suo5
+RCE
+SQLi
+XSS
+DOM XSS
+CSRF
+SSRF
+XXE
+SSTI
+CSTI
+CRLF
+IDOR
+BOLA
+BFLA
+LFI
+RFI
+OAST
+Deserialization
+Prototype Pollution
+Request Smuggling
+Cache Poisoning
+Race Condition
+CodeQL
+Semgrep
+Joern
+SonarQube
+SAST
+DAST
+IAST
+RASP
+SCA
+SBOM
+Fuzzing
+AFL++
+LibFuzzer
+Syzkaller
+IDA Pro
+Ghidra
+Binary Ninja
+x64dbg
+Frida
+Objection
+radare2
+pwndbg
+ROP
+UAF
+Buffer Overflow
+Sandbox Escape
+
+# 身份认证、域渗透、组件安全与安全防御
+WAF
+EDR
+XDR
+NDR
+SIEM
+SOAR
+SOC
+CISO
+Zero Trust
+Bypass
+Evasion
+AMSI
+ETW
+Unhook
+Syscall
+Sleep Mask
+Honeypot
+Virtual Patch
+YARA
+Sigma
+Suricata
+Zeek
+MITRE ATT&CK
+Kill Chain
+IOC
+TTP
+APT
+Threat Hunting
+Kerberos
+NTLM
+DCSync
+Golden Ticket
+Silver Ticket
+RBCD
+ADCS
+LDAP
+Active Directory
+JNDI
+Fastjson
+Log4j
+Log4Shell
+Shiro
+WebLogic
+Spring4Shell
+Struts2
+ThinkPHP
+JWT
+RBAC
+CORS
+CSP
+OAuth
+OIDC
+SAML
+eBPF
+Falco
+Container Escape
+
+# AI 模型、Agent 与安全评测
+xsser
+Claude
+Claude Code
+Anthropic
+OpenAI
+ChatGPT
+Antigravity
+AGY
+AGI
+Codex
+Gemini
+Neon
+Carbon
+Argon
+Hydrogen
+Opus
+Sonnet
+Grok
+Qwen
+DeepSeek
+Llama
+LLM
+VLM
+Agent
+Subagent
+Swarm
+Harness
+MCP
+SKILL.md
+Prompt
+System Prompt
+Tool Use
+Prompt Injection
+Jailbreak
+Guardrail
+Safeguard
+Sandbox
+RAG
+Embedding
+Workflow
+Trajectory
+Rollout
+Verifier
+Benchmark
+Eval
+SOTA
+WER
+CER
+Context Window
+Tokenizer
+Hallucination
+CoT
+Loop Transformer
+
+# 模型训练、后训练与推理
+Pre-training
+Post-training
+SFT
+RLHF
+RLVR
+DPO
+PPO
+GRPO
+Reward Model
+Reward Hacking
+LoRA
+QLoRA
+MoE
+Transformer
+FlashAttention
+KV Cache
+Distillation
+Alignment
+DeepSpeed
+FSDP
+Megatron-LM
+vLLM
+SGLang
+TensorRT-LLM
+Ollama
+Hugging Face
+Triton
+CUDA
+NCCL
+BF16
+FP8
+INT8
+INT4
+verl
+OpenRLHF
+wandb
+
+# macOS / 终端、代理协议与云基础设施
+CLI
+LaunchAgent
+launchctl
+Ghostty
+iTerm2
+tmux
+Clash
+Clash Verge
+mihomo
+Tailscale
+Parallels
+Docker
+Kubernetes
+kubectl
+SSH
+OpenSSH
+OpenSSL
+WebRTC
+TLS
+mTLS
+SNI
+VLESS
+VMess
+Trojan
+Reality
+WireGuard
+Shadowrocket
+Cloudflare
+Nginx
+Envoy
+API Gateway
+robots.txt
+UDP
+AT&T
+VNC
+HTTP
+HTTPS
+SOCKS5
+Proxy
+Linux
+macOS
+Apple Silicon
+Keychain
+DMIT
+ByteVirt
+
+# Git、编程语言与开发栈
+Git
+GitHub
+git rebase
+commit
+branch
+diff
+PR
+Python
+uv
+venv
+PyTorch
+MLX
+ONNX
+FastAPI
+Pydantic
+TypeScript
+React
+Next.js
+Node.js
+Bun
+npm
+SQLite
+PostgreSQL
+Redis
+JSON
+JSONL
+YAML
+Markdown
+Playwright
+Headless
+API
+Token
+GCP
+Vertex AI
+Azure
+AWS
+stdout
+stderr
+async/await
+WebSocket
+REST
+gRPC

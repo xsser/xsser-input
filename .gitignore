@@ -1,0 +1,28 @@
+# Build & packaging outputs (large binaries & offline model weights)
+build/
+dist/
+release_assets/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# C / Mach-O build intermediates
+*.o
+*.dSYM/
+
+# macOS metadata
+.DS_Store
+._*
+
+# Local runtime overrides
+app/config.json
+*.bak
+*.orig
+*.part
+*.dmg
+*.dmgpart
+*.pkg

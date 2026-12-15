@@ -1,0 +1,71 @@
+#!/bin/bash
+# xsser输入法 preinstall 脚本（由 macOS Installer 以 root 执行）
+# 负责平滑停止正在运行的服务并安全停用历史版本 LaunchAgent，防止热键冲突。
+
+set -u
+
+log() {
+    echo "[XsserInput preinstall] $*"
+}
+
+resolve_console_user() {
+    local u=""
+    u="$(stat -f "%Su" /dev/console 2>/dev/null || true)"
+    if [[ -z "$u" || "$u" == "root" || "$u" == "loginwindow" ]]; then
+        u="${USER:-}"
+    fi
+    if [[ -z "$u" || "$u" == "root" || "$u" == "loginwindow" ]]; then
+        echo ""
+        return
+    fi
+    echo "$u"
+}
+
+resolve_user_home() {
+    local u="$1"
+    local h=""
+    h="$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+    if [[ -z "$h" || ! -d "$h" ]]; then
+        h="/Users/$u"
+    fi
+    echo "$h"
+}
+
+CONSOLE_USER="$(resolve_console_user)"
+
+if [[ -n "$CONSOLE_USER" ]]; then
+    CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
+    CONSOLE_HOME="$(resolve_user_home "$CONSOLE_USER")"
+    log "检测到当前桌面用户: $CONSOLE_USER (uid=${CONSOLE_UID:-unknown}, home=$CONSOLE_HOME)"
+
+    if [[ -n "$CONSOLE_UID" && "$CONSOLE_UID" -ge 500 ]] 2>/dev/null; then
+        NEW_PLIST="$CONSOLE_HOME/Library/LaunchAgents/com.xsser.inputmethod.plist"
+        /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootout "gui/$CONSOLE_UID/com.xsser.inputmethod" 2>/dev/null || true
+        if [[ -f "$NEW_PLIST" ]]; then
+            /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootout "gui/$CONSOLE_UID" "$NEW_PLIST" 2>/dev/null || true
+        fi
+
+        for LEG_LABEL in "com.qwen.voiceinput" "com.xsser.voiceinput"; do
+            LEG_PLIST="$CONSOLE_HOME/Library/LaunchAgents/${LEG_LABEL}.plist"
+            /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootout "gui/$CONSOLE_UID/${LEG_LABEL}" 2>/dev/null || true
+            if [[ -f "$LEG_PLIST" ]]; then
+                /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootout "gui/$CONSOLE_UID" "$LEG_PLIST" 2>/dev/null || true
+                /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl disable "gui/$CONSOLE_UID/${LEG_LABEL}" 2>/dev/null || true
+                BACKUP_PLIST="${LEG_PLIST}.migrated.bak"
+                mv -f "$LEG_PLIST" "$BACKUP_PLIST" 2>/dev/null || true
+                chown "$CONSOLE_USER:staff" "$BACKUP_PLIST" 2>/dev/null || true
+                log "已停用并备份旧版 LaunchAgent: $BACKUP_PLIST"
+            fi
+        done
+    fi
+fi
+
+pkill -TERM -f "/Applications/xsser输入法.app/Contents/MacOS/XsserInput" 2>/dev/null || true
+pkill -TERM -f "/Applications/千问语音输入.app/Contents/MacOS/QwenVoiceInput" 2>/dev/null || true
+pkill -TERM -f "voice_input\.py" 2>/dev/null || true
+sleep 0.5
+pkill -KILL -f "/Applications/xsser输入法.app/Contents/MacOS/XsserInput" 2>/dev/null || true
+pkill -KILL -f "/Applications/千问语音输入.app/Contents/MacOS/QwenVoiceInput" 2>/dev/null || true
+rm -rf "/Applications/千问语音输入.app" 2>/dev/null || true
+
+exit 0
