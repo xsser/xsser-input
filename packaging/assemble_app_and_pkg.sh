@@ -20,7 +20,7 @@ DIST_DIR="$PROJECT_ROOT/dist"
 
 APP_NAME="xsser输入法"
 APP_BUNDLE_NAME="${APP_NAME}.app"
-APP_VERSION="5.3.0"
+APP_VERSION="5.3.1"
 BUNDLE_ID="com.xsser.inputmethod"
 
 APP_DIR="$DIST_DIR/$APP_BUNDLE_NAME"

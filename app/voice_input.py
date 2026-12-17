@@ -513,51 +513,6 @@ def _sync_runtime_config() -> None:
         _ui.set_hud_enabled(_hud_enabled)
 
 
-def _poll_hold_key_physical_release() -> None:
-    """
-    20Hz 硬件级 HID 松键兜底检测：
-    在按住说话 (hold) 模式下，若因终端焦点切换、GPU 峰值或 EventTap 瞬时恢复导致松开 Option 的
-    FlagsChanged/KeyUp 事件丢失，连续 2 次探测到物理按键已松开即自动结束录音并触发 AI 识别上屏，
-    彻底消除松开按键后仍需按回车或二次按键的问题。
-    """
-    global _phys_release_streak, _stop_dispatched_session_id, _hotkey_phys_down
-    if not _recording or _shutting_down or _trigger_mode != "hold" or _hotkey_keycode == 57:
-        _phys_release_streak = 0
-        return
-    with _lock:
-        if not _recording:
-            _phys_release_streak = 0
-            return
-        sid = _rec_session_id
-        rec_age = time.monotonic() - _rec_start
-    if rec_age < 0.18 or _stop_dispatched_session_id == sid:
-        return
-    try:
-        key_down = bool(
-            Quartz.CGEventSourceKeyState(
-                Quartz.kCGEventSourceStateHIDSystemState, int(_hotkey_keycode)
-            )
-        )
-        if key_down and _hotkey_modifiers == 0 and _hotkey_keycode in _MODIFIER_FLAG_MAP:
-            hid_flags = int(
-                Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState)
-            )
-            if not bool(hid_flags & int(_MODIFIER_FLAG_MAP[_hotkey_keycode])):
-                key_down = False
-        if not key_down:
-            _phys_release_streak += 1
-            if _phys_release_streak >= 2 and _stop_dispatched_session_id != sid:
-                _stop_dispatched_session_id = sid
-                _hotkey_phys_down = False
-                _phys_release_streak = 0
-                print("检测到触发键已物理松开 (HID 兜底)，自动结束录音并启动 AI 识别 ...", flush=True)
-                _cmd_queue.put("stop")
-        else:
-            _phys_release_streak = 0
-    except Exception:
-        pass
-
-
 def _paste_once_for_session(session_id: int, text: str, *, is_terminal: bool) -> bool:
     """单次录音会话严格幂等上屏锁：物理阻断同一段语音被任何异步路径重复粘贴两次。"""
     global _last_pasted_session_id
@@ -573,7 +528,6 @@ def _paste_once_for_session(session_id: int, text: str, *, is_terminal: bool) ->
 
 
 def _get_current_audio_rms() -> float:
-    _poll_hold_key_physical_release()
     cap = _capture
     if not _recording or cap is None:
         return 0.0
@@ -1321,8 +1275,8 @@ def process_hotkey_event(
         if type_ == Quartz.kCGEventFlagsChanged and kc == _hotkey_keycode:
             flag_mask = int(_MODIFIER_FLAG_MAP.get(kc, Quartz.kCGEventFlagMaskAlternate))
             pressed = bool(int(flags) & flag_mask)
-            # 仅 Fn (63) 吞掉事件以避免弹出系统表情框；其余修饰键放行事件，确保日常组合快捷键不被破坏
-            swallow = kc == 63
+            # 吞掉专用语音键 右 Option (61) 与 Fn (63)：彻底阻断豆包输入法等后台 IME 同时抢占右 Option 弹出需按回车的候选框并造成双份重复输出，同时保留左 Option (58) 供日常组合快捷键使用
+            swallow = kc in (61, 63)
 
             if kc == 57:  # Caps Lock 物理翻转键
                 if _trigger_mode == "toggle":
@@ -1368,8 +1322,14 @@ def process_hotkey_event(
             if _recording and kc == 53 and eff_mods == 0:
                 _hotkey_phys_down = False
                 return "cancel", True
-            # 若按住单修饰键后 <0.40s 内立即按下另一个普通键（例如按 Command+C），静默取消误触录音并放行组合键
-            if _trigger_mode == "hold" and _hotkey_phys_down and _recording and (now - _hotkey_down_mono) < 0.40:
+            # 若按住非独占修饰键（如左 Command/左 Option）后 <0.40s 内立即按下普通键，静默取消误触录音并放行组合键
+            if (
+                _trigger_mode == "hold"
+                and _hotkey_phys_down
+                and _recording
+                and _hotkey_keycode not in (61, 63)
+                and (now - _hotkey_down_mono) < 0.40
+            ):
                 _hotkey_phys_down = False
                 return "cancel_silent", False
         return None, False
@@ -2049,14 +2009,12 @@ def _consume_ipc_command_if_present() -> None:
 
 
 def _on_main_tick() -> None:
-    """主线程 4Hz 定时检查：退出信号、HID 松键兜底、二次唤起 IPC、缺失权限自动恢复探测与 event tap 重建。"""
+    """主线程 4Hz 定时检查：退出信号、二次唤起 IPC、缺失权限自动恢复探测与 event tap 重建。"""
     global _need_rebuild, _pending_ipc_check, _last_perm_probe_mono
     if _shutting_down:
         if _ui is not None:
             _ui.stop()
         return
-
-    _poll_hold_key_physical_release()
 
     if _pending_ipc_check or runtime_paths.get_ipc_command_file().exists():
         _pending_ipc_check = False

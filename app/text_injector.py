@@ -284,11 +284,10 @@ def _dismiss_ime() -> None:
 
 
 def _cgevent_paste() -> None:
-    _wait_for_physical_modifiers_released(timeout=0.12)
     src = _create_event_source()
-    _post_key(src, 9, True, Quartz.kCGEventFlagMaskCommand)   # Cmd+V down
-    time.sleep(0.04)
-    _post_key(src, 9, False, 0)                               # V up & clear modifier flags
+    _post_key(src, 9, True, Quartz.kCGEventFlagMaskCommand)    # Cmd+V down
+    time.sleep(0.045)
+    _post_key(src, 9, False, Quartz.kCGEventFlagMaskCommand)   # Cmd+V up
 
 
 def _snapshot_pasteboard(pb) -> list[list[tuple[str, bytes]]]:

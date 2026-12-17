@@ -99,7 +99,7 @@ curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/xsser/xsser-inpu
 
 ### 方式二：下载 `.dmg` 拖拽或一键脚本安装
 
-前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载 **`xsser-input-v5.3.0-macOS-Universal.dmg`**（`~295 MB`，内置双芯独立运行时，不含 8GB 模型权重包；另有企业部署版 `.pkg` `~141 MB`）：
+前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载 **`xsser-input-v5.3.1-macOS-Universal.dmg`**（`~295 MB`，内置双芯独立运行时，不含 8GB 模型权重包；另有企业部署版 `.pkg` `~141 MB`）：
 
 1. 双击挂载 `.dmg` 后，直接将 **`xsser输入法.app`** 拖入右侧 **`Applications`**（无需管理员密码）；或直接双击盘内的 **`一键安装(免拦截).command`** 自动完成拷贝与隔离属性清理。
 2. **极简两步权限（无需开启"输入监控"，无需重启软件）**：

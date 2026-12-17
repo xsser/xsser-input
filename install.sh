@@ -10,7 +10,7 @@
 set -euo pipefail
 
 REPO="xsser/xsser-input"
-VERSION="${XSSER_INPUT_VERSION:-v5.3.0}"
+VERSION="${XSSER_INPUT_VERSION:-v5.3.1}"
 DMG_NAME="xsser-input-${VERSION}-macOS-Universal.dmg"
 SUMS_NAME="SHA256SUMS.txt"
 DST_APP="/Applications/xsser输入法.app"

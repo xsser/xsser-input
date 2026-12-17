@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>xsser输入法 5.3 (ARM + Intel 双芯通用版)</title>
+    <title>xsser输入法 5.3.1 (ARM + Intel 双芯通用版)</title>
     <organization>com.xsser.inputmethod</organization>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64" rootVolumeOnly="true"/>
@@ -20,5 +20,5 @@
     <choice id="com.xsser.inputmethod" visible="false" title="xsser输入法主程序与双芯轻量离线模型">
         <pkg-ref id="com.xsser.inputmethod"/>
     </choice>
-    <pkg-ref id="com.xsser.inputmethod" version="5.3.0" onConclusion="none">XsserInput-Component.pkg</pkg-ref>
+    <pkg-ref id="com.xsser.inputmethod" version="5.3.1" onConclusion="none">XsserInput-Component.pkg</pkg-ref>
 </installer-gui-script>
