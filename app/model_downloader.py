@@ -39,9 +39,14 @@ ProgressCallback = Callable[[float, float, str, str], None]
 _USER_AGENT = "XsserInput/5.2 (macOS Universal2; Offline-Model-Fetcher)"
 _CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
-# 排除模型仓库中不影响推理的测试音频、演示图片或 Git 元数据，节省用户带宽
+# 排除模型仓库中不影响推理的测试音频、演示图片、平台元数据或 Git 文件，确保国内外双源清单 100% 字节级一致
 _SKIP_FILENAME_PREFIXES = ("test_wavs/", "assets/", "examples/", "figures/", ".git")
-_SKIP_EXACT_NAMES = {".gitattributes", "REDISTRIBUTION_NOTICE.md"}
+_SKIP_EXACT_NAMES = {
+    ".gitattributes",
+    "REDISTRIBUTION_NOTICE.md",
+    "README.md",
+    "configuration.json",
+}
 
 
 @dataclass(frozen=True)
@@ -139,12 +144,14 @@ def _fetch_modelscope_manifest(
     ms_repo_id: str,
     *,
     allow_patterns: tuple[str, ...] | None = None,
-    timeout: float = 6.0,
+    timeout: float = 5.0,
+    only_direct: bool = False,
 ) -> tuple[float, list[tuple[str, int, str, bool]]]:
-    """查询阿里云 ModelScope 仓库文件清单（优先直连国内阿里云 CDN，不通再回退代理）。"""
+    """查询阿里云 ModelScope 仓库文件清单（优先直连国内阿里云 OSS CDN，不通可回退代理）。"""
     api_url = f"https://modelscope.cn/api/v1/models/{ms_repo_id}/repo/files?Revision=master&Recursive=True"
     last_err: Exception | None = None
-    for bypass in (True, False):
+    modes = (True,) if only_direct else (True, False)
+    for bypass in modes:
         t0 = time.perf_counter()
         try:
             opener = _make_opener(bypass_proxy=bypass)
@@ -175,7 +182,7 @@ def _fetch_hf_manifest(
     endpoint: str,
     bypass_proxy: bool,
     allow_patterns: tuple[str, ...] | None = None,
-    timeout: float = 6.5,
+    timeout: float = 5.5,
 ) -> tuple[float, list[tuple[str, int, str, bool]]]:
     """查询 HuggingFace 或 HF-Mirror 仓库文件清单（携带 ?blobs=true 获取精确字节大小）。"""
     base = endpoint.rstrip("/")
@@ -191,7 +198,9 @@ def _fetch_hf_manifest(
         if not isinstance(entry, dict):
             continue
         rel = str(entry.get("rfilename") or "").strip()
-        sz = int(entry.get("size") or 0)
+        lfs_obj = entry.get("lfs")
+        lfs_sz = lfs_obj.get("size") if isinstance(lfs_obj, dict) else 0
+        sz = int(entry.get("size") or lfs_sz or 0)
         if not _should_keep_repo_file(rel, allow_patterns):
             continue
         dl_url = f"{base}/{hf_repo_id}/resolve/main/{_quote_rel_path(rel)}"
@@ -208,79 +217,101 @@ def resolve_multi_source_files(
     allow_patterns: tuple[str, ...] | None = None,
 ) -> list[RemoteFileSpec]:
     """
-    国内零等待极速策略：
-    1. 优先直连探测阿里云魔搭社区官方国内 CDN (`modelscope.cn`, 绕过代理直连 `cdn-lfs-cn-1.modelscope.cn`)；
-       一旦在亚秒级拿到完整清单立即直接开下（绝不阻塞死等海外 `huggingface.co` 连接超时），
-       并自动把 `hf-mirror.com` 与 `huggingface.co` 追加为单文件故障切换备选源；
-    2. 仅当 ModelScope 不可达时（如部分纯海外网络），才并发竞速 HuggingFace 与 HF-Mirror，首个成功后立即返回不等待慢线程。
+    国内外双网自适应并发竞速策略（零阻塞，首包最快源胜出）：
+    - 国内正常无代理网络：阿里云 `ModelScope 国内高速` (~250ms 直连国内阿里云 OSS CDN) 最先返回并直接开下，
+      绝不死等海外源连接超时；
+    - 海外正常网络（美/欧/日/新/港等）：`HuggingFace 国际官方` (~80-150ms CloudFront 全球边缘节点) 最先返回并满速直连，
+      避免绕回国内节点限速；
+    - 开启系统代理网络：`ModelScope 国内高速` (绕过代理免耗流量) 与 `HuggingFace 代理加速` 同台竞速，择快而行；
+    - 每个文件同时保留全部国内外备选源 URL，下载中途任何断流均可凭 HTTP 206 Range 跨源无缝断点续传。
     """
     eff_ms_repo = ms_repo_id or hf_repo_id
-    try:
-        _lat, ms_items = _fetch_modelscope_manifest(
-            eff_ms_repo, allow_patterns=allow_patterns, timeout=4.0
-        )
-        if ms_items:
-            specs: list[RemoteFileSpec] = []
-            for rel, sz, ms_url, ms_bp in ms_items:
-                q_rel = _quote_rel_path(rel)
-                fallback_urls: tuple[tuple[str, str, bool], ...] = (
-                    ("ModelScope 国内高速", ms_url, ms_bp),
-                    ("HF-Mirror 国内镜像", f"https://hf-mirror.com/{hf_repo_id}/resolve/main/{q_rel}", True),
-                    ("HuggingFace 官方", f"https://huggingface.co/{hf_repo_id}/resolve/main/{q_rel}", False),
-                )
-                specs.append(RemoteFileSpec(rel_path=rel, size=sz, urls=fallback_urls))
-            return specs
-    except Exception:
-        pass
+    has_sys_proxy = bool(_detect_macos_system_http_proxy())
 
     probes: list[tuple[str, Callable[[], tuple[float, list[tuple[str, int, str, bool]]]]]] = [
         (
-            "HF-Mirror 国内镜像",
-            lambda: _fetch_hf_manifest(
-                hf_repo_id, endpoint="https://hf-mirror.com", bypass_proxy=True, allow_patterns=allow_patterns
+            "ModelScope 国内高速",
+            lambda: _fetch_modelscope_manifest(
+                eff_ms_repo, allow_patterns=allow_patterns, timeout=5.0, only_direct=True
             ),
         ),
         (
-            "HuggingFace 官方",
+            "HuggingFace 国际官方",
             lambda: _fetch_hf_manifest(
-                hf_repo_id, endpoint="https://huggingface.co", bypass_proxy=False, allow_patterns=allow_patterns
+                hf_repo_id,
+                endpoint="https://huggingface.co",
+                bypass_proxy=True,
+                allow_patterns=allow_patterns,
+                timeout=5.0,
             ),
         ),
         (
-            "HuggingFace 直连",
+            "HF-Mirror 备用镜像",
             lambda: _fetch_hf_manifest(
-                hf_repo_id, endpoint="https://huggingface.co", bypass_proxy=True, allow_patterns=allow_patterns
+                hf_repo_id,
+                endpoint="https://hf-mirror.com",
+                bypass_proxy=True,
+                allow_patterns=allow_patterns,
+                timeout=6.0,
             ),
         ),
     ]
+    if has_sys_proxy:
+        probes.append(
+            (
+                "HuggingFace 代理加速",
+                lambda: _fetch_hf_manifest(
+                    hf_repo_id,
+                    endpoint="https://huggingface.co",
+                    bypass_proxy=False,
+                    allow_patterns=allow_patterns,
+                    timeout=5.5,
+                ),
+            )
+        )
 
     errors: list[str] = []
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(probes))
     try:
         fut_map = {pool.submit(fn): label for label, fn in probes}
-        for fut in concurrent.futures.as_completed(fut_map, timeout=8.0):
-            label = fut_map[fut]
+        for fut in concurrent.futures.as_completed(fut_map, timeout=8.5):
+            winner_label = fut_map[fut]
             try:
                 _latency, items = fut.result()
-                if items:
-                    specs = []
-                    for rel, sz, primary_u, primary_bp in items:
-                        q_rel = _quote_rel_path(rel)
-                        ms_u = f"https://modelscope.cn/models/{eff_ms_repo}/resolve/master/{q_rel}"
-                        urls_list = [
-                            (label, primary_u, primary_bp),
-                            ("ModelScope 国内高速", ms_u, True),
-                        ]
-                        specs.append(RemoteFileSpec(rel_path=rel, size=sz, urls=tuple(urls_list)))
-                    return specs
+                if not items:
+                    continue
+                specs: list[RemoteFileSpec] = []
+                for rel, sz, primary_u, primary_bp in items:
+                    q_rel = _quote_rel_path(rel)
+                    ms_u = f"https://modelscope.cn/models/{eff_ms_repo}/resolve/master/{q_rel}"
+                    hf_u = f"https://huggingface.co/{hf_repo_id}/resolve/main/{q_rel}"
+                    hfm_u = f"https://hf-mirror.com/{hf_repo_id}/resolve/main/{q_rel}"
+
+                    candidates: list[tuple[str, str, bool]] = [
+                        (winner_label, primary_u, primary_bp)
+                    ]
+                    all_fallbacks: list[tuple[str, str, bool]] = [
+                        ("ModelScope 国内高速", ms_u, True),
+                        ("HuggingFace 国际官方", hf_u, not has_sys_proxy),
+                        ("HF-Mirror 备用镜像", hfm_u, True),
+                    ]
+                    if has_sys_proxy:
+                        all_fallbacks.insert(1, ("HuggingFace 国际直连", hf_u, True))
+                    seen_u = {(primary_u, primary_bp)}
+                    for fb_lbl, fb_u, fb_bp in all_fallbacks:
+                        if (fb_u, fb_bp) not in seen_u:
+                            seen_u.add((fb_u, fb_bp))
+                            candidates.append((fb_lbl, fb_u, fb_bp))
+                    specs.append(RemoteFileSpec(rel_path=rel, size=sz, urls=tuple(candidates)))
+                return specs
             except Exception as e:
-                errors.append(f"{label}: {e}")
+                errors.append(f"{winner_label}: {e}")
     except concurrent.futures.TimeoutError:
-        errors.append("探测下载源超时")
+        errors.append("连接国内外模型源超时")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
-    raise RuntimeError("所有模型源均无法连接，请检查网络（" + " | ".join(errors[:2]) + "）")
+    raise RuntimeError("所有国内外模型源均无法连接，请检查网络（" + " | ".join(errors[:2]) + "）")
 
 
 def _download_single_file_with_resume(
@@ -304,8 +335,8 @@ def _download_single_file_with_resume(
         part_file.unlink(missing_ok=True)
 
     last_err: Exception | None = None
-    # 每个源最多尝试 2 轮，遇到断流/超时自动切下一个源接着 .part 偏移继续续传
-    attempts: list[tuple[str, str, bool]] = list(spec.urls) * 2
+        # 每个源最多尝试 3 轮，遇到断流/超时自动切下一个国内外源接着 .part 偏移继续续传
+    attempts: list[tuple[str, str, bool]] = list(spec.urls) * 3
 
     speed_window_start = time.monotonic()
     speed_window_bytes = 0
@@ -334,7 +365,12 @@ def _download_single_file_with_resume(
                     offset = 0
                     mode = "wb"
                 elif offset > 0 and status == 206:
-                    mode = "ab"
+                    cr = str(resp.headers.get("Content-Range") or "")
+                    if cr and not cr.startswith(f"bytes {offset}-"):
+                        offset = 0
+                        mode = "wb"
+                    else:
+                        mode = "ab"
                 elif status in (200, 206):
                     offset = 0
                     mode = "wb"

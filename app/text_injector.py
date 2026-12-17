@@ -42,6 +42,7 @@ _shutdown_event = threading.Event()
 
 # 终端模拟器、虚拟机与远程桌面识别表（精确前缀/段匹配，杜绝 com.todesk 误伤 Cursor 的 com.todesktop）
 _NON_REPLACEABLE_BUNDLE_PREFIXES: tuple[str, ...] = (
+    "com.superlogical.rex",
     "com.mitchellh.ghostty",
     "com.googlecode.iterm2",
     "com.apple.terminal",
@@ -52,6 +53,17 @@ _NON_REPLACEABLE_BUNDLE_PREFIXES: tuple[str, ...] = (
     "com.github.wez.wezterm",
     "org.tabby",
     "co.zeit.hyper",
+    "com.termius",
+    "org.electerm",
+    "com.electerm",
+    "com.kingtoolbox.windterm",
+    "com.finalshell",
+    "com.vandyke.securecrt",
+    "dev.commandline.waveterm",
+    "com.waveterm",
+    "com.raphaelamorim.rio",
+    "sh.blink",
+    "com.panic.prompt",
     "com.parallels.desktop",
     "com.vmware.fusion",
     "com.vmware.horizon",
@@ -70,6 +82,7 @@ _NON_REPLACEABLE_BUNDLE_PREFIXES: tuple[str, ...] = (
 
 _NON_REPLACEABLE_NAME_EXACT: frozenset[str] = frozenset(
     {
+        "rex",
         "ghostty",
         "iterm",
         "iterm2",
@@ -81,6 +94,13 @@ _NON_REPLACEABLE_NAME_EXACT: frozenset[str] = frozenset(
         "wezterm",
         "tabby",
         "hyper",
+        "termius",
+        "electerm",
+        "windterm",
+        "finalshell",
+        "securecrt",
+        "waveterm",
+        "rio",
         "rustdesk",
         "royal tsx",
         "royaltsx",
@@ -98,6 +118,12 @@ _NON_REPLACEABLE_NAME_CONTAINS: tuple[str, ...] = (
     "ghostty",
     "alacritty",
     "wezterm",
+    "termius",
+    "electerm",
+    "windterm",
+    "finalshell",
+    "securecrt",
+    "waveterm",
     "parallels",
     "vmware",
     "royal tsx",
@@ -118,8 +144,35 @@ def set_shutting_down(shutting_down: bool = True) -> None:
         _shutdown_event.clear()
 
 
+def is_focused_element_terminal_like() -> bool:
+    """探测 IDE（VS Code / Cursor / Antigravity / JetBrains 等）内置终端 xterm 焦点控件。"""
+    if not _HAS_AX:
+        return False
+    try:
+        if not AX.AXIsProcessTrusted():
+            return False
+        sys_wide = AX.AXUIElementCreateSystemWide()
+        foc_el = _ax_copy_attr(sys_wide, "AXFocusedUIElement")
+        if foc_el is None:
+            return False
+        cur = foc_el
+        for _ in range(4):
+            if cur is None:
+                break
+            for attr in ("AXDescription", "AXRoleDescription", "AXTitle", "AXIdentifier"):
+                val = _ax_copy_attr(cur, attr)
+                if isinstance(val, str) and val:
+                    low = val.lower()
+                    if "terminal" in low or "xterm" in low or "终端" in low:
+                        return True
+            cur = _ax_copy_attr(cur, "AXParent")
+    except Exception:
+        return False
+    return False
+
+
 def is_terminal_or_non_replaceable_app(bundle_id: str, app_name: str) -> bool:
-    """判断当前前台应用是否为终端、虚拟机或远程桌面（不宜执行二次回删替换）。"""
+    """判断当前前台应用是否为终端、IDE 内置终端、虚拟机或远程桌面（禁止二次回删替换，且单行规整换行）。"""
     bid = (bundle_id or "").strip().lower()
     name = (app_name or "").strip().lower()
     if bid:
@@ -132,7 +185,75 @@ def is_terminal_or_non_replaceable_app(bundle_id: str, app_name: str) -> bool:
         for kw in _NON_REPLACEABLE_NAME_CONTAINS:
             if kw in name:
                 return True
+    if is_focused_element_terminal_like():
+        return True
     return False
+
+
+def can_ax_atomic_replace_focused_element() -> bool:
+    """
+    在双段式上屏前预先校验当前焦点是否为支持零按键 AX 原子读写的原生文本控件。
+    若不支持（如各类终端、Ghostty/Metal 画布、Electron 输入框），绝不发送初稿 + Shift+Left 二次粘贴，
+    直接退化为松开即自动 AI 识别后一次性精准上屏，从根源消灭双行重复输出。
+    """
+    if not _HAS_AX:
+        return False
+    try:
+        if not AX.AXIsProcessTrusted():
+            return False
+        sys_wide = AX.AXUIElementCreateSystemWide()
+        foc_el = _ax_copy_attr(sys_wide, "AXFocusedUIElement")
+        if foc_el is None:
+            return False
+        role = str(_ax_copy_attr(foc_el, "AXRole") or "")
+        if "Secure" in role:
+            return False
+        if is_focused_element_terminal_like():
+            return False
+        cur_val = _ax_copy_attr(foc_el, "AXValue")
+        if not isinstance(cur_val, str):
+            return False
+        rng_pair = _extract_range_tuple(_ax_copy_attr(foc_el, "AXSelectedTextRange"))
+        if rng_pair is None or rng_pair[1] != 0:
+            return False
+        can_sel_replace = _ax_is_settable(foc_el, "AXSelectedTextRange") and _ax_is_settable(
+            foc_el, "AXSelectedText"
+        )
+        can_val_replace = _ax_is_settable(foc_el, "AXValue")
+        return bool(can_sel_replace or can_val_replace)
+    except Exception:
+        return False
+
+
+def sanitize_text_for_paste(text: str, *, is_terminal: bool = False) -> str:
+    """清理首尾换行；终端环境下将意外多行合并为单行空格，防止触发终端多行粘贴确认或提前执行回车。"""
+    clean = (text or "").strip()
+    if not clean:
+        return ""
+    if is_terminal and ("\n" in clean or "\r" in clean):
+        lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+        return " ".join(lines)
+    return clean
+
+
+def _wait_for_physical_modifiers_released(timeout: float = 0.12) -> None:
+    """在发送合成 Cmd+V 前确保刚松开的物理 Option/Ctrl/Shift 键在 HID 层已彻底归零，杜绝串成 Cmd+Option+V。"""
+    deadline = time.monotonic() + max(0.0, timeout)
+    interfering_mask = int(
+        Quartz.kCGEventFlagMaskAlternate
+        | Quartz.kCGEventFlagMaskControl
+        | Quartz.kCGEventFlagMaskShift
+    )
+    while time.monotonic() < deadline:
+        try:
+            hid_flags = int(
+                Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState)
+            )
+            if (hid_flags & interfering_mask) == 0:
+                return
+        except Exception:
+            return
+        time.sleep(0.012)
 
 
 def _create_event_source():
@@ -146,8 +267,8 @@ def _post_key(src, keycode: int, down: bool, flags: int = 0) -> None:
     ev = Quartz.CGEventCreateKeyboardEvent(src, keycode, down)
     if ev is None:
         return
-    if flags:
-        Quartz.CGEventSetFlags(ev, flags)
+    # 始终显式覆写修饰位（含 flags=0），彻底隔离物理键盘残留的 Option 等修饰键状态
+    Quartz.CGEventSetFlags(ev, int(flags))
     try:
         Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGEventSourceUserData, SYNTHETIC_EVENT_TAG)
     except Exception:
@@ -157,16 +278,17 @@ def _post_key(src, keycode: int, down: bool, flags: int = 0) -> None:
 
 def _dismiss_ime() -> None:
     src = _create_event_source()
-    _post_key(src, 53, True)   # Escape
-    _post_key(src, 53, False)
+    _post_key(src, 53, True, 0)   # Escape
+    _post_key(src, 53, False, 0)
     time.sleep(0.03)
 
 
 def _cgevent_paste() -> None:
+    _wait_for_physical_modifiers_released(timeout=0.12)
     src = _create_event_source()
-    _post_key(src, 9, True, Quartz.kCGEventFlagMaskCommand)   # Cmd+V
-    time.sleep(0.045)
-    _post_key(src, 9, False, Quartz.kCGEventFlagMaskCommand)
+    _post_key(src, 9, True, Quartz.kCGEventFlagMaskCommand)   # Cmd+V down
+    time.sleep(0.04)
+    _post_key(src, 9, False, 0)                               # V up & clear modifier flags
 
 
 def _snapshot_pasteboard(pb) -> list[list[tuple[str, bytes]]]:
@@ -244,9 +366,16 @@ def copy_to_clipboard(text: str) -> bool:
             return False
 
 
-def paste_text(text: str, *, dismiss_ime: bool = False, restore_delay: float = 0.5) -> bool:
+def paste_text(
+    text: str,
+    *,
+    dismiss_ime: bool = False,
+    is_terminal: bool = False,
+    restore_delay: float = 0.65,
+) -> bool:
     """完整多 UTI 剪贴板快照、Cmd+V 粘贴与异步安全还原。"""
-    if not text:
+    clean_text = sanitize_text_for_paste(text, is_terminal=is_terminal)
+    if not clean_text:
         return False
     snapshot: list[list[tuple[str, bytes]]] = []
     pasted_change_count = -1
@@ -255,15 +384,16 @@ def paste_text(text: str, *, dismiss_ime: bool = False, restore_delay: float = 0
             pb = NSPasteboard.generalPasteboard()
             snapshot = _snapshot_pasteboard(pb)
             pb.clearContents()
-            pb.setString_forType_(text, NSPasteboardTypeString)
+            pb.setString_forType_(clean_text, NSPasteboardTypeString)
             pasted_change_count = pb.changeCount()
         except Exception as e:
             print(f"NSPasteboard write failed: {e}", flush=True)
             return False
 
-    if dismiss_ime:
+    # 终端（vim / Claude Code / Codex / zsh 等）严禁发送 Esc，防止中断 CLI Agent 或退出插入模式
+    if dismiss_ime and not is_terminal:
         _dismiss_ime()
-    time.sleep(0.045)
+    time.sleep(0.035)
 
     ok = False
     try:
@@ -498,7 +628,5 @@ def replace_just_pasted_text(
     # 给目标应用极短落地时间，确保前一次 Cmd+V 已刷新进控件缓冲
     time.sleep(0.04)
 
-    if _try_ax_atomic_replace(draft_text, final_text):
-        return True
-
-    return _shift_left_select_and_paste(draft_text, final_text, dismiss_ime=dismiss_ime)
+    # 严格仅执行经 AXValue 回读验证的零按键原子替换；绝不盲发 Shift+LeftArrow + 二次 Cmd+V，彻底杜绝终端与跨进程编辑器双行重复粘贴
+    return _try_ax_atomic_replace(draft_text, final_text)

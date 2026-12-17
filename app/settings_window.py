@@ -240,10 +240,10 @@ def open_privacy_pane(pane_key: str) -> None:
 
 def get_all_permissions_status() -> dict[str, bool]:
     mic_ok, _ = check_microphone_permission()
+    ax_ok = check_accessibility_permission()
     return {
         "microphone": mic_ok,
-        "accessibility": check_accessibility_permission(),
-        "input_monitoring": check_input_monitoring_permission(),
+        "accessibility": ax_ok,
     }
 
 
@@ -883,6 +883,10 @@ class _SettingsDelegate(Foundation.NSObject):
         if 0 <= tag_idx < len(DOWNLOADABLE_ROW_KEYS):
             self._owner._start_download_by_key(DOWNLOADABLE_ROW_KEYS[tag_idx])
 
+    def onDownloadRecommended_(self, sender) -> None:
+        self._owner.select_tab(3)
+        self._owner._handle_download_recommended()
+
     def onCopyHistoryRow_(self, sender) -> None:
         self._owner._handle_copy_history_row()
 
@@ -938,9 +942,14 @@ class SettingsWindowController:
         self._nav_views: list[Any] = []
         self._tab_views: list[Any] = []
         self._perm_timer = None
+        self._dl_lock = threading.Lock()
+        self._active_dl_key: str | None = None
+        self._dl_queue: list[str] = []
         self._downloading_model_keys: set[str] = set()
         self._download_progress: dict[str, tuple[float, float, str]] = {}
         self._download_failed_keys: set[str] = set()
+        self._dl_worker_running = False
+        self._pending_switch_repo: dict[str, str] = {}
         self._capturing_hotkey = False
         self._hotkey_monitor = None
         self._pending_capture_mod_kc: int | None = None
@@ -1128,6 +1137,14 @@ class SettingsWindowController:
         refresh_btn.setFrame_(Foundation.NSMakeRect(pw - pad - 104.0, 24.0, 104.0, 28.0))
         page.addSubview_(refresh_btn)
 
+        quick_dl_btn = _make_button(
+            "下载离线模型", self._delegate, "onDownloadRecommended:", symbol="arrow.down.circle"
+        )
+        quick_dl_btn.setFrame_(Foundation.NSMakeRect(pw - pad - 236.0, 24.0, 124.0, 28.0))
+        quick_dl_btn.setHidden_(True)
+        page.addSubview_(quick_dl_btn)
+        self._refs["status_quick_dl_btn"] = quick_dl_btn
+
         # 3 张紧凑 KPI 指标卡
         gap = 12.0
         card_w = (inner_w - gap * 2) / 3.0
@@ -1164,9 +1181,9 @@ class SettingsWindowController:
         self._refs["kpi_count_val"] = v3
         self._refs["kpi_count_pill"] = p3
 
-        # 中部：macOS 权限就绪检测卡
+        # 中部：macOS 权限就绪检测卡（精简为仅必需的 2 项：麦克风 + 辅助功能，无需多余的输入监控权限）
         perm_y = kpi_y + kpi_h + 16.0
-        perm_h = 186.0
+        perm_h = 142.0
         perm_card = CardView.alloc().initWithFrame_(
             Foundation.NSMakeRect(pad, perm_y, inner_w, perm_h)
         )
@@ -1179,7 +1196,6 @@ class SettingsWindowController:
         perm_specs = [
             ("microphone", "麦克风", "mic.fill", "onRequestMic:", "onOpenMicPane:"),
             ("accessibility", "辅助功能", "accessibility", "onRequestAX:", "onOpenAXPane:"),
-            ("input_monitoring", "输入监控", "keyboard", "onRequestInput:", "onOpenInputPane:"),
         ]
         row_y = 46.0
         for idx, (key, label_cn, sym, req_act, open_act) in enumerate(perm_specs):
@@ -1360,7 +1376,7 @@ class SettingsWindowController:
         # 3. 上屏方式
         ry = _add_row_label(3, "上屏方式")
         deliv_seg = AppKit.NSSegmentedControl.segmentedControlWithLabels_trackingMode_target_action_(
-            ["智能双段式", "自检后一次上屏"],
+            ["自动识别后上屏", "智能双段式"],
             AppKit.NSSegmentSwitchTrackingSelectOne,
             self._delegate,
             "onDeliveryModeChanged:",
@@ -1573,6 +1589,17 @@ class SettingsWindowController:
         hdr = _make_label("模型与引擎", size=20.0, weight=AppKit.NSFontWeightBold)
         hdr.setFrame_(Foundation.NSMakeRect(pad, 24.0, 260.0, 28.0))
         page.addSubview_(hdr)
+
+        rec_dl_btn = _make_button(
+            "一键下载基础模型",
+            self._delegate,
+            "onDownloadRecommended:",
+            symbol="arrow.down.circle.fill",
+        )
+        rec_dl_btn.setFrame_(Foundation.NSMakeRect(pw - pad - 152.0, 24.0, 152.0, 28.0))
+        rec_dl_btn.setHidden_(True)
+        page.addSubview_(rec_dl_btn)
+        self._refs["btn_dl_recommended"] = rec_dl_btn
 
         # 硬件概览 2 张干净 KPI 指标卡
         gap = 12.0
@@ -1887,13 +1914,18 @@ class SettingsWindowController:
         self._refs["kpi_count_val"].setStringValue_(f"{total_history} 次")
 
         perms = get_all_permissions_status()
-        for key in ("microphone", "accessibility", "input_monitoring"):
+        for key in ("microphone", "accessibility"):
             ok = bool(perms.get(key, False))
             pill = self._refs[f"perm_pill_{key}"]
             pw = pill.setText_style_("已授权" if ok else "待授权", "green" if ok else "orange")
             f = pill.frame()
             pill.setFrame_(Foundation.NSMakeRect(f.origin.x, f.origin.y, pw, 20.0))
             self._refs[f"perm_req_{key}"].setEnabled_(not ok)
+
+        quick_dl = self._refs.get("status_quick_dl_btn")
+        if quick_dl is not None:
+            missing_req = self._compute_missing_base_keys()
+            quick_dl.setHidden_(len(missing_req) == 0)
 
     def _refresh_voice_controls(self) -> None:
         cfg = self._get_config() or {}
@@ -1922,8 +1954,8 @@ class SettingsWindowController:
         trig = str(cfg.get("trigger_mode", "hold")).lower()
         self._refs["voice_trigger_seg"].setSelectedSegment_(1 if trig == "toggle" else 0)
 
-        deliv = str(cfg.get("delivery_mode", "smart_two_phase")).lower()
-        self._refs["voice_delivery_seg"].setSelectedSegment_(1 if deliv == "after_check" else 0)
+        deliv = str(cfg.get("delivery_mode", "after_check")).lower()
+        self._refs["voice_delivery_seg"].setSelectedSegment_(1 if deliv == "smart_two_phase" else 0)
 
         self._refs["voice_sw_streaming"].setState_(
             AppKit.NSControlStateValueOn if cfg.get("streaming_preview_enabled", True) else AppKit.NSControlStateValueOff
@@ -2026,9 +2058,10 @@ class SettingsWindowController:
         for mkey, ready in checks.items():
             pill = self._refs[f"model_pill_{mkey}"]
             parent_w = pill.superview().bounds().size.width
-            is_dl = mkey in self._downloading_model_keys
-            is_failed = (mkey in self._download_failed_keys) and not ready and not is_dl
-            if is_dl:
+            is_active_dl = (mkey == self._active_dl_key)
+            is_queued_dl = (mkey in self._downloading_model_keys) and not is_active_dl
+            is_failed = (mkey in self._download_failed_keys) and not ready and not (is_active_dl or is_queued_dl)
+            if is_active_dl:
                 pct, spd, _src = self._download_progress.get(mkey, (0.0, 0.0, ""))
                 if spd >= 0.1:
                     badge_txt = f"{pct:.0f}% {spd:.1f}M/s"
@@ -2037,6 +2070,8 @@ class SettingsWindowController:
                 else:
                     badge_txt = "测速选源"
                 self._set_pill_right_aligned(pill, badge_txt, "indigo", parent_w - 16.0, pill.frame().origin.y)
+            elif is_queued_dl:
+                self._set_pill_right_aligned(pill, "排队等待", "indigo", parent_w - 16.0, pill.frame().origin.y)
             elif is_failed:
                 self._set_pill_right_aligned(pill, "待重试", "orange", parent_w - 16.0, pill.frame().origin.y)
             else:
@@ -2050,7 +2085,7 @@ class SettingsWindowController:
             dl_btn = self._refs.get(f"btn_dl_{mkey}")
             prog = self._refs.get(f"prog_dl_{mkey}")
             if dl_btn is not None and prog is not None:
-                if is_dl:
+                if is_active_dl:
                     dl_btn.setHidden_(True)
                     pct, _spd, _src = self._download_progress.get(mkey, (0.0, 0.0, ""))
                     prog.setIndeterminate_(pct <= 1.0)
@@ -2060,14 +2095,27 @@ class SettingsWindowController:
                         prog.stopAnimation_(None)
                         prog.setDoubleValue_(min(100.0, max(1.0, pct)))
                     prog.setHidden_(False)
+                elif is_queued_dl:
+                    dl_btn.setHidden_(True)
+                    prog.stopAnimation_(None)
+                    prog.setHidden_(True)
                 else:
                     prog.stopAnimation_(None)
                     prog.setHidden_(True)
                     dl_btn.setTitle_("继续下载" if is_failed else "一键下载")
-                    # ARM64 显示 MLX 下载按钮与可选通用套件；Intel x86_64 优先显示 ONNX+GGUF 一键下载
                     is_mlx_row = mkey != "onnx_gguf"
                     hide_for_arch = (hw.arch != "arm64" and is_mlx_row)
                     dl_btn.setHidden_(ready or hide_for_arch)
+
+        rec_btn = self._refs.get("btn_dl_recommended")
+        if rec_btn is not None:
+            missing_base = self._compute_missing_base_keys()
+            any_base_downloading = any(k in self._downloading_model_keys for k in missing_base)
+            rec_btn.setHidden_(len(missing_base) == 0 or any_base_downloading)
+        quick_dl = self._refs.get("status_quick_dl_btn")
+        if quick_dl is not None:
+            missing_base = self._compute_missing_base_keys()
+            quick_dl.setHidden_(len(missing_base) == 0)
 
     def _refresh_history_table(self) -> None:
         items = list(self._get_history() or [])
@@ -2210,7 +2258,7 @@ class SettingsWindowController:
 
     def _handle_delivery_mode_changed(self) -> None:
         seg = int(self._refs["voice_delivery_seg"].selectedSegment())
-        self._update_config({"delivery_mode": "after_check" if seg == 1 else "smart_two_phase"})
+        self._update_config({"delivery_mode": "smart_two_phase" if seg == 1 else "after_check"})
 
     def _handle_bool_config_changed(self, key: str, sender) -> None:
         enabled = sender.state() == AppKit.NSControlStateValueOn
@@ -2292,52 +2340,127 @@ class SettingsWindowController:
             if self._on_models_downloaded is not None:
                 self._on_models_downloaded()
 
-    def ensure_models_downloading(self, keys: list[str]) -> None:
-        """新电脑首次打开软件尚无本地基础模型时，按顺序自动触发多源高速下载并在完成后热加载上线。"""
-        clean_keys = [k for k in keys if k and k not in self._downloading_model_keys]
-        if not clean_keys:
-            return
-        for k in clean_keys:
-            self._downloading_model_keys.add(k)
-            self._download_failed_keys.discard(k)
-            self._download_progress[k] = (0.5, 0.0, "排队中")
-        AppHelper.callAfter(self._refresh_models_tab)
+    def _compute_missing_base_keys(self) -> list[str]:
+        """计算当前芯片后端尚缺的必需离线基础模型键值（ARM64: mlx_asr + 当前纠错模型；Intel: onnx_gguf）。"""
+        cfg = self._get_config() or {}
+        backend = str(cfg.get("backend", "auto")).strip().lower()
+        if backend == "auto":
+            backend = runtime_paths.detect_hardware_profile().recommended_backend
+        missing: list[str] = []
+        if backend == "mlx":
+            if (
+                runtime_paths.find_bundled_or_cached_model(
+                    "mlx/Qwen3-ASR-1.7B-bf16", hf_repo_id="mlx-community/Qwen3-ASR-1.7B-bf16"
+                )
+                is None
+            ):
+                missing.append("mlx_asr")
+            if bool(cfg.get("post_process_enabled", True)):
+                llm_spec = str(cfg.get("post_process_model") or MODEL_ID_4B_MLX).strip()
+                matched_key = "mlx_4b"
+                matched_repo = MODEL_ID_4B_MLX
+                matched_rel = runtime_paths.DEFAULT_MLX_LLM_REL_DIR
+                for item_key, _lbl, repo_id, rel_dir in SELECTABLE_LLM_MODELS:
+                    if llm_spec == repo_id or llm_spec == rel_dir or repo_id.split("/")[-1].lower() in llm_spec.lower():
+                        matched_key, matched_repo, matched_rel = item_key, repo_id, rel_dir
+                        break
+                if runtime_paths.find_bundled_or_cached_model(matched_rel, hf_repo_id=matched_repo) is None:
+                    missing.append(matched_key)
+        else:
+            has_onnx = (
+                runtime_paths.find_bundled_or_cached_model(
+                    "onnx/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
+                )
+                is not None
+            )
+            has_gguf = (
+                not bool(cfg.get("post_process_enabled", True))
+                or runtime_paths.find_bundled_or_cached_model(runtime_paths.DEFAULT_GGUF_LLM_MODEL)
+                is not None
+            )
+            if not (has_onnx and has_gguf):
+                missing.append("onnx_gguf")
+        return missing
 
-        def _seq_worker() -> None:
+    def _handle_download_recommended(self) -> None:
+        missing = self._compute_missing_base_keys()
+        if missing:
+            self.ensure_models_downloading(missing)
+        else:
+            self._refresh_models_tab()
+
+    def ensure_models_downloading(self, keys: list[str]) -> None:
+        """将一组离线模型加入统一顺序下载队列（国内外双源并发竞速 + HTTP 206 断点续传），完成后立即热加载。"""
+        added = False
+        with self._dl_lock:
+            for k in keys:
+                if not k or k in self._downloading_model_keys:
+                    continue
+                self._downloading_model_keys.add(k)
+                self._download_failed_keys.discard(k)
+                self._dl_queue.append(k)
+                added = True
+            should_spawn = not self._dl_worker_running and bool(self._dl_queue)
+            if should_spawn:
+                self._dl_worker_running = True
+
+        if added:
+            if Foundation.NSThread.isMainThread():
+                self._refresh_models_tab()
+            else:
+                AppHelper.callAfter(self._refresh_models_tab)
+
+        if not should_spawn:
+            return
+
+        def _queue_worker() -> None:
             from model_downloader import download_model_by_key
 
-            any_ok = False
-            for k in clean_keys:
+            while True:
+                with self._dl_lock:
+                    if not self._dl_queue:
+                        self._active_dl_key = None
+                        self._dl_worker_running = False
+                        break
+                    cur_key = self._dl_queue.pop(0)
+                    self._active_dl_key = cur_key
+                    self._download_progress[cur_key] = (0.5, 0.0, "测速选源")
+                    switch_repo = self._pending_switch_repo.pop(cur_key, None)
+
+                AppHelper.callAfter(self._refresh_models_tab)
+                ok = False
                 try:
-                    def _on_prog(pct: float, spd: float, src: str, _fn: str, _key: str = k) -> None:
-                        self._download_progress[_key] = (pct, spd, src)
+                    def _on_prog(pct: float, spd: float, src: str, _fn: str, _k: str = cur_key) -> None:
+                        self._download_progress[_k] = (pct, spd, src)
                         AppHelper.callAfter(self._refresh_models_tab)
 
-                    print(f"⬇️  开始自动下载离线模型 [{k}] (ModelScope 国内高速 / HuggingFace 多源自动竞速)...", flush=True)
-                    dst = download_model_by_key(k, on_progress=_on_prog)
-                    print(f"✅ 离线模型 [{k}] 下载并校验完成: {dst}", flush=True)
-                    any_ok = True
+                    print(f"⬇️  开始下载离线模型 [{cur_key}] (国内外多源自动测速竞速 + 断点续传) ...", flush=True)
+                    dst = download_model_by_key(cur_key, on_progress=_on_prog)
+                    print(f"✅ 离线模型 [{cur_key}] 下载并完整性校验完成: {dst}", flush=True)
+                    ok = True
                 except Exception as e:
-                    print(f"❌ 下载离线模型 [{k}] 失败: {e}", flush=True)
-                    self._download_failed_keys.add(k)
+                    print(f"❌ 下载离线模型 [{cur_key}] 失败: {e}", flush=True)
+                    with self._dl_lock:
+                        self._download_failed_keys.add(cur_key)
                 finally:
-                    self._downloading_model_keys.discard(k)
-                    self._download_progress.pop(k, None)
-                    AppHelper.callAfter(self._refresh_models_tab)
+                    with self._dl_lock:
+                        self._downloading_model_keys.discard(cur_key)
+                        self._download_progress.pop(cur_key, None)
+                        if self._active_dl_key == cur_key:
+                            self._active_dl_key = None
 
-            if any_ok and self._on_models_downloaded is not None:
-                AppHelper.callAfter(self._on_models_downloaded)
+                    def _on_item_done(_ok: bool = ok, _repo: str | None = switch_repo) -> None:
+                        if _ok and _repo:
+                            self._update_config({"post_process_model": _repo})
+                        self._refresh_models_tab()
+                        if _ok and self._on_models_downloaded is not None:
+                            self._on_models_downloaded()
 
-        threading.Thread(target=_seq_worker, name="xsser-dl-bootstrap", daemon=True).start()
+                    AppHelper.callAfter(_on_item_done)
+
+        threading.Thread(target=_queue_worker, name="xsser-dl-queue", daemon=True).start()
 
     def _start_download_by_key(self, mkey: str, auto_switch_repo: str | None = None) -> None:
-        if mkey in self._downloading_model_keys:
-            return
-        self._downloading_model_keys.add(mkey)
-        self._download_failed_keys.discard(mkey)
-        self._download_progress[mkey] = (0.5, 0.0, "测速选源")
-        self._refresh_models_tab()
-
         target_llm_repo: str | None = auto_switch_repo
         if target_llm_repo is None:
             for item_key, _lbl, repo_id, _rel in SELECTABLE_LLM_MODELS:
@@ -2345,36 +2468,24 @@ class SettingsWindowController:
                     target_llm_repo = repo_id
                     break
 
-        def _worker() -> None:
-            from model_downloader import download_model_by_key
+        keys_to_queue: list[str] = []
+        # 新电脑首次安装点击任意一档 MLX 纠错模型"一键下载"时，若底层语音主模型尚未就绪则自动联动一并下载
+        if (
+            mkey != "mlx_asr"
+            and mkey != "onnx_gguf"
+            and runtime_paths.get_cpu_arch() == "arm64"
+            and runtime_paths.find_bundled_or_cached_model(
+                "mlx/Qwen3-ASR-1.7B-bf16", hf_repo_id="mlx-community/Qwen3-ASR-1.7B-bf16"
+            )
+            is None
+        ):
+            keys_to_queue.append("mlx_asr")
+        keys_to_queue.append(mkey)
 
-            ok = False
-            try:
-                def _on_prog(pct: float, spd: float, src: str, _fn: str) -> None:
-                    self._download_progress[mkey] = (pct, spd, src)
-                    AppHelper.callAfter(self._refresh_models_tab)
-
-                print(f"⬇️  开始多源断点续传下载模型 [{mkey}] ...", flush=True)
-                dst = download_model_by_key(mkey, on_progress=_on_prog)
-                print(f"✅ 模型 [{mkey}] 下载并完整性校验成功: {dst}", flush=True)
-                ok = True
-            except Exception as e:
-                print(f"❌ 后台下载模型 [{mkey}] 失败: {e}", flush=True)
-                self._download_failed_keys.add(mkey)
-            finally:
-                self._downloading_model_keys.discard(mkey)
-                self._download_progress.pop(mkey, None)
-
-                def _finish_ui() -> None:
-                    if ok and target_llm_repo:
-                        self._update_config({"post_process_model": target_llm_repo})
-                    self._refresh_models_tab()
-                    if ok and self._on_models_downloaded is not None:
-                        self._on_models_downloaded()
-
-                AppHelper.callAfter(_finish_ui)
-
-        threading.Thread(target=_worker, name=f"xsser-dl-{mkey}", daemon=True).start()
+        if target_llm_repo:
+            with self._dl_lock:
+                self._pending_switch_repo[mkey] = target_llm_repo
+        self.ensure_models_downloading(keys_to_queue)
 
     def _handle_copy_history_row(self) -> None:
         table = self._refs["hist_table"]

@@ -20,12 +20,12 @@ DIST_DIR="$PROJECT_ROOT/dist"
 
 APP_NAME="xsser输入法"
 APP_BUNDLE_NAME="${APP_NAME}.app"
-APP_VERSION="5.2.0"
+APP_VERSION="5.3.0"
 BUNDLE_ID="com.xsser.inputmethod"
 
 APP_DIR="$DIST_DIR/$APP_BUNDLE_NAME"
-FINAL_PKG="$DIST_DIR/xsser输入法-Universal-Installer.pkg"
-FINAL_DMG="$DIST_DIR/xsser输入法-macOS-Universal-ARM-Intel.dmg"
+FINAL_PKG="$DIST_DIR/xsser-input-v${APP_VERSION}-macOS-Universal-Installer.pkg"
+FINAL_DMG="$DIST_DIR/xsser-input-v${APP_VERSION}-macOS-Universal.dmg"
 
 APP_ONLY=0
 SKIP_DMG=0
@@ -376,30 +376,32 @@ xar -tf "$FINAL_PKG" | sed 's/^/  /'
 log "安装包体积: $(ls -lh "$FINAL_PKG" | awk '{print $5}') -> $FINAL_PKG"
 
 # ==============================================================================
-# 5. 构建标准双击安装磁盘映像 (.dmg)
+# 5. 构建标准免密码拖拽 + 一键免拦截安装磁盘映像 (.dmg)
 # ==============================================================================
 if [[ "$SKIP_DMG" -eq 0 ]]; then
-    log "正在组装 Universal 磁盘映像 (.dmg)..."
+    log "正在组装 Universal 拖拽式极速安装磁盘映像 (.dmg)..."
     DMG_STAGE="$DIST_DIR/_dmg_stage"
     rm -rf "$DMG_STAGE" "$FINAL_DMG"
     mkdir -p "$DMG_STAGE"
 
-    if cp -c "$FINAL_PKG" "$DMG_STAGE/双击安装xsser输入法.pkg" 2>/dev/null; then
-        :
-    else
-        cp "$FINAL_PKG" "$DMG_STAGE/双击安装xsser输入法.pkg"
+    fast_copy_dir "$APP_DIR" "$DMG_STAGE/$APP_BUNDLE_NAME"
+    ln -s /Applications "$DMG_STAGE/Applications"
+    if [[ -f "$PACKAGING_DIR/一键安装(免拦截).command" ]]; then
+        cp "$PACKAGING_DIR/一键安装(免拦截).command" "$DMG_STAGE/一键安装(免拦截).command"
+        chmod 755 "$DMG_STAGE/一键安装(免拦截).command"
     fi
     cp "$PACKAGING_DIR/卸载xsser输入法.command" "$DMG_STAGE/卸载xsser输入法.command"
     chmod 755 "$DMG_STAGE/卸载xsser输入法.command"
     cp "$PACKAGING_DIR/使用说明.txt" "$DMG_STAGE/使用说明.txt"
     chmod 644 "$DMG_STAGE/使用说明.txt"
+    /usr/bin/xattr -cr "$DMG_STAGE" 2>/dev/null || true
 
+    # 采用 macOS 12+ 原生 ULFO (LZFSE) 高速高压缩格式，兼顾免密直接拖入 Applications 与 ~135MB 小体积
     hdiutil create \
-        -volname "xsser输入法 (ARM+Intel通用安装盘)" \
+        -volname "xsser输入法 v${APP_VERSION} (Universal)" \
         -srcfolder "$DMG_STAGE" \
         -ov \
-        -format UDZO \
-        -imagekey zlib-level=1 \
+        -format ULFO \
         "$FINAL_DMG"
 
     log "校验 .dmg 映像完整性..."

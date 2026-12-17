@@ -202,8 +202,8 @@ def is_valid_model_asset(cand: Path) -> bool:
         if (cand / ".downloading").exists():
             return False
         try:
-            # 目录下存在未转正的 .part 分片说明上次下载未完成
-            if any(p.name.endswith(".part") for p in cand.iterdir()):
+            # 目录或子目录下存在未转正的 .part 分片说明上次下载未完成
+            if any(p.name.endswith(".part") for p in cand.rglob("*.part")):
                 return False
         except OSError:
             return False
@@ -283,7 +283,7 @@ LEGACY_DEFAULT_GGUF_LLM_MODELS: frozenset[str] = frozenset({
 SELECTABLE_MLX_LLM_MODELS: tuple[tuple[str, str, str, str], ...] = (
     ("mlx_0_8b", "超轻版 Qwen3.5-0.8B (~0.6 GB)", "mlx-community/Qwen3.5-0.8B-4bit", "mlx/Qwen3.5-0.8B-4bit"),
     ("mlx_2b", "轻量版 Qwen3.5-2B (~1.6 GB)", "mlx-community/Qwen3.5-2B-4bit", "mlx/Qwen3.5-2B-4bit"),
-    ("mlx_4b", "极速版 Qwen3.5-4B (~2.8 GB · 默认内置)", "mlx-community/Qwen3.5-4B-4bit", "mlx/Qwen3.5-4B-4bit"),
+    ("mlx_4b", "极速版 Qwen3.5-4B (~2.8 GB · 推荐默认)", "mlx-community/Qwen3.5-4B-4bit", "mlx/Qwen3.5-4B-4bit"),
     ("mlx_9b", "增强版 Qwen3.5-9B (~5.6 GB)", "mlx-community/Qwen3.5-9B-4bit", "mlx/Qwen3.5-9B-4bit"),
     ("mlx_3_6_27b", "专业版 Qwen3.6-27B (~15.0 GB)", "mlx-community/Qwen3.6-27B-4bit", "mlx/Qwen3.6-27B-4bit"),
     ("mlx_3_8_27b", "旗舰版 Qwen3.8-27B (~15.0 GB · 最新)", "mlx-community/Qwen3.8-27B-4bit", "mlx/Qwen3.8-27B-4bit"),
@@ -445,7 +445,8 @@ def ensure_user_data_initialized() -> dict[str, Any]:
         "hud_enabled": True,
         "streaming_preview_enabled": True,
         "streaming_interval_secs": 0.45,
-        "delivery_mode": "smart_two_phase",  # "smart_two_phase" | "after_check"
+        "delivery_mode": "after_check",  # "after_check" (默认松开自动AI识别后一次上屏) | "smart_two_phase"
+        "delivery_mode_v53_migrated": True,
         "screen_context_discovery_enabled": True,
         "security_domain_bias": True,
         "min_rec_secs": 0.25,
@@ -505,6 +506,10 @@ def ensure_user_data_initialized() -> dict[str, Any]:
                 changed = True
             if str(merged.get("gguf_llm_model", "")).strip() in LEGACY_DEFAULT_GGUF_LLM_MODELS:
                 merged["gguf_llm_model"] = DEFAULT_GGUF_LLM_MODEL
+                changed = True
+            if not cur.get("delivery_mode_v53_migrated"):
+                merged["delivery_mode"] = "after_check"
+                merged["delivery_mode_v53_migrated"] = True
                 changed = True
             merged["vocab_file"] = str(vocab_dst)
             merged["corrections_file"] = str(corr_dst)

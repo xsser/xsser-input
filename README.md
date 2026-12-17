@@ -67,9 +67,9 @@
   - 原生 C 启动器 `XsserInput` 与音频引擎 `libnative_audio.dylib` 均编译为 `arm64 + x86_64` Universal 2 胖二进制。
   - **Apple Silicon (`M1`–`M5`)**：自动启用 **MLX Metal GPU** 加速（`Qwen3-ASR-1.7B-bf16` + `Qwen3.5-4B-4bit` 静态前缀缓存）。
   - **Intel Mac (`x86_64`)**：自动无缝切换至 **`sherpa-onnx` (`Qwen3-ASR-0.6B-int8`) + `llama.cpp` (`Qwen3.5-4B-Q4_K_M.gguf`)**，老款 8GB 内存 Intel Mac 峰值内存仅 `~2.1 GB`。
-- **边说边实时展示文字 + 智能双段式全文纠错**
+- **边说边实时展示文字 + 松开自动 AI 识别一次精准上屏**
   - **说话过程中**：悬浮毛玻璃胶囊每 `450ms` 实时流式出字；超过 `12s` 的长语音自动在平滑帧能量波谷处锁定前文，60 秒长语音依然保持 `< 250ms` 增量刷新。
-  - **松手瞬间**：常规 GUI 编辑器约 `0.2–0.4s` 先贴入极速初稿，后台随即由 **`Qwen3.5-4B`** 执行全文纠错（果断删去半截作废改口如 `"任何模那个芯片" → "任何芯片"`、口吃卡顿与同音错字）并通过 AX 原子替换 / UTF-16 选区**原地无感更新为终稿**；在 `Ghostty`、`iTerm2`、`Terminal` 等终端内自动切换为全文纠错完成后一次性注入，严防误触回车执行命令。
+  - **松手瞬间**：内置 20Hz 硬件 HID 松键兜底检测与单会话幂等上屏锁 —— **松开 Option 键即自动触发本地 AI 识别与全文纠错**（果断删去半截作废改口如 `"任何模那个芯片" → "任何芯片"`、口吃卡顿与同音错字）并**一次性干净上屏**，在 `Terminal`、`Rex`、`Ghostty`、`iTerm2`、`Warp` 及各类 IDE 内置终端中无需按任何回车确认，物理级杜绝双阶段时间差造成的双行重复输出（同时在设置中心保留纯原生 `AXValue` 零按键原地替换双段模式可选）。
 - **任意按键自由录制 + 两种纯粹核心触发方式**
   - 点击设置中心 **"录制按键"**，即可自由绑定任意修饰键（如 `右 Option`、`Fn`、`右 Command`、`Caps Lock`）、功能键（`F1`–`F20`）、普通键或组合快捷键（如 `Option + Space`）。
   - **方式一（按住说话 · 松开结束）**：按住选定按钮开始录音，只要一松开该按钮即刻停止并完成识别上屏（内置长按 `autorepeat` 过滤与单修饰键 `< 0.4s` 组合快捷键防误触）。
@@ -83,33 +83,32 @@
 
 ---
 
-## 📦 一键下载与安装（轻量通用安装包 · 仅 ~142 MB）
+## 📦 极速安装与一键模型下载（轻量通用包 · 免 Gatekeeper 拦截 · 仅需 2 项权限）
 
-前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载单文件通用磁盘映像（支持 **macOS 12.0 Monterey 及以上**，Apple Silicon 与 Intel 双芯通用）：
+### 方式一：终端一行命令极速直装（推荐 · 自动绕过"无法验证开发者"拦截）
 
-- **`xsser-input-v5.2.0-macOS-Universal.dmg`**（`~142 MB`，内置 Universal 2 原生启动器、双架构独立 Python 3.11 运行时与 `llama-server`，不捆绑臃肿的 8GB 权重包）
+支持 **macOS 12.0 Monterey 及以上**（Apple Silicon `M1`–`M5` 与 Intel `x86_64` 自动适配），自动选择最快节点下载、校验 SHA-256、免向导直装 `/Applications/xsser输入法.app`、自动清除 Gatekeeper 隔离属性并启动：
 
-### 安装与自动模型就绪步骤
+```bash
+# 海外 / 国际网络一键安装
+curl -fsSL https://raw.githubusercontent.com/xsser/xsser-input/main/install.sh | bash
 
-1. 下载并双击打开 **`xsser-input-v5.2.0-macOS-Universal.dmg`**，双击盘内的 **`双击安装xsser输入法.pkg`** 完成向导安装；
-2. 首次启动会自动打开设置中心并检测本地模型：
-   - **内置多源高速断点续传引擎 (`model_downloader.py`)**：自动并发测速 **阿里云 ModelScope 国内直连 CDN** 与 **HuggingFace / HF-Mirror**，国内无代理网络亦可免翻墙满速下载，单源抖动自动无感切换并支持 `HTTP 206 Range` 断点续传；
-   - 默认自动拉取当前芯片对应的极速模型（Apple Silicon 为 `Qwen3-ASR-1.7B` + `Qwen3.5-4B`；Intel 为 `sherpa-onnx Qwen3-ASR-0.6B` + `Qwen3.5-4B GGUF`），也可在 **"模型与引擎"** 页自由选择下载 `Qwen3.5-0.8B`（仅 `~0.6 GB`）至 `Qwen3.8-27B` 任意档位；
-   - 模型下载校验完成后**自动热挂载上线（无需重启）**，永久驻留本机 `~/Library/Application Support/XsserInput/models/`，后续使用 **100% 物理离线零联网**！
+# 中国大陆免代理高速镜像一键安装
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/xsser/xsser-input/main/install.sh | bash
+```
 
-### 首次打开与本地权限说明
+### 方式二：下载 `.dmg` 拖拽或一键脚本安装
 
-1. **未公证离线包首次放行**：若 macOS Gatekeeper 提示"无法验证开发者"，在安装包上**右键点击 → 打开**，或在终端执行一次：
-   ```bash
-   xattr -cr "/Applications/xsser输入法.app"
-   ```
-2. **三项系统权限透明说明**（安装完成后会自动弹出引导页，点亮绿色后自动热挂载，**无需重启应用**）：
+前往 [**GitHub Releases**](https://github.com/xsser/xsser-input/releases/latest) 下载 **`xsser-input-v5.3.0-macOS-Universal.dmg`**（`~295 MB`，内置双芯独立运行时，不含 8GB 模型权重包；另有企业部署版 `.pkg` `~141 MB`）：
 
-| 系统权限 | 本地唯一用途（100% 绑定于 `xsser输入法.app`） |
-| :--- | :--- |
-| **麦克风 (Microphone)** | 按下触发键期间在本地内存采集 16kHz 语音流 |
-| **辅助功能 (Accessibility)** | 将识别文字自动粘贴/原地更正到当前光标处，并本地读取窗口专有英文词 |
-| **输入监控 (Input Monitoring)** | 全局监听你设定的语音触发按键（如 `右 Option` 或自定义按键） |
+1. 双击挂载 `.dmg` 后，直接将 **`xsser输入法.app`** 拖入右侧 **`Applications`**（无需管理员密码）；或直接双击盘内的 **`一键安装(免拦截).command`** 自动完成拷贝与隔离属性清理。
+2. **极简两步权限（无需开启"输入监控"，无需重启软件）**：
+   - **麦克风 (Microphone)**：首次弹窗直接点击 **"允许"**（本地内存 16kHz 采样）；
+   - **辅助功能 (Accessibility)**：点击设置页 **"请求授权"**，在系统设置里仅需打开 `xsser输入法` **1 个开关**（同时接管全局快捷键监听与光标自动上屏，`0.5s` 自动热挂载生效）。
+3. **点击下载离线模型（国内 / 国外正常网络均满速直连）**：
+   - 打开设置中心 **"模型与引擎"** 页，点击 **"一键下载基础模型"** 或任意档位右侧的 **"一键下载"**；
+   - **国内外双网并发测速引擎 (`model_downloader.py`)**：国内网络自动直连**阿里云 ModelScope 官方国内 CDN**（`~280ms` 首包，免代理满速），海外网络自动直连 **HuggingFace 全球 CloudFront CDN**（`~90ms` 首包，满速不绕回国内），全文件支持跨源 `HTTP 206 Range` 断点续传；
+   - 下载并完整性校验通过后**立即自动热加载上线（零重启）**，永久驻留本机 `~/Library/Application Support/XsserInput/models/`，后续使用 **100% 物理离线零联网**！
 
 ---
 

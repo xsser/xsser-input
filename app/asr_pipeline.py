@@ -108,7 +108,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "hud_enabled": True,
     "streaming_preview_enabled": True,
     "streaming_interval_secs": 0.45,
-    "delivery_mode": "smart_two_phase",
+    "delivery_mode": "after_check",
     "screen_context_discovery_enabled": True,
     "min_rec_secs": 0.25,
     "hold_tail_pad_secs": 0.10,
@@ -599,6 +599,9 @@ def _resolve_model_path(repo_id_or_path: str, *, kind: str = "mlx") -> str:
         return snapshot_download(repo_id=spec, local_files_only=True)
     except Exception:
         return spec
+
+
+_resolve_hf_repo_path = _resolve_model_path
 
 
 def _apply_chat_template_non_thinking(tokenizer: Any, messages: list[dict[str, str]]) -> str:

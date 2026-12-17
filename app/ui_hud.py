@@ -1101,7 +1101,7 @@ class VoiceInputUI:
         menu.addItem_(trig_parent)
 
         # 上屏策略二级子菜单
-        deliv_cn = "自检后一次上屏" if delivery_mode == "after_check" else "智能双段式"
+        deliv_cn = "自动识别后上屏" if delivery_mode == "after_check" else "智能双段式"
         deliv_parent = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
             f"上屏策略：{deliv_cn}", None, ""
         )
@@ -1111,17 +1111,17 @@ class VoiceInputUI:
         deliv_sub.setAutoenablesItems_(False)
         _add_action(
             deliv_sub,
-            "智能双段式：先上屏再自动更正",
-            "onSelectDeliveryMode:",
-            checked=(delivery_mode != "after_check"),
-            represented="smart_two_phase",
-        )
-        _add_action(
-            deliv_sub,
-            "自检完成后一次上屏",
+            "自动 AI 识别完成后一次上屏（推荐）",
             "onSelectDeliveryMode:",
             checked=(delivery_mode == "after_check"),
             represented="after_check",
+        )
+        _add_action(
+            deliv_sub,
+            "智能双段式（仅原生文本框原地替换）",
+            "onSelectDeliveryMode:",
+            checked=(delivery_mode != "after_check"),
+            represented="smart_two_phase",
         )
         deliv_parent.setSubmenu_(deliv_sub)
         menu.addItem_(deliv_parent)

@@ -41,9 +41,16 @@ from asr_pipeline import ASRPipeline, DEFAULT_CONFIG, parse_vocab_text
 from context_provider import capture_frontmost_ui_context
 from native_audio import NativeAudioCapture, get_default_input_device_name
 from personal_learning import PersonalLearningStore, capture_focused_ax_element_and_value
-from settings_window import SettingsWindowController, get_all_permissions_status
+from settings_window import (
+    SettingsWindowController,
+    check_microphone_permission,
+    get_all_permissions_status,
+    request_microphone_permission,
+    set_launch_agent_enabled,
+)
 from text_injector import (
     SYNTHETIC_EVENT_TAG,
+    can_ax_atomic_replace_focused_element,
     copy_to_clipboard,
     is_terminal_or_non_replaceable_app,
     paste_text,
@@ -260,7 +267,7 @@ _max_rec_secs = DEFAULT_MAX_REC_SECS
 _min_rec_secs = DEFAULT_MIN_REC_SECS
 _hold_tail_pad_secs = 0.10
 _trigger_mode = "hold"
-_delivery_mode = "smart_two_phase"
+_delivery_mode = "after_check"
 _language: str | None = None
 _hud_enabled = True
 _streaming_preview_enabled = True
@@ -278,6 +285,10 @@ _hotkey_phys_down = False
 _hotkey_down_mono = 0.0
 _hotkey_capture_active = False
 _last_toggle_ts = 0.0
+_phys_release_streak = 0
+_stop_dispatched_session_id = 0
+_paste_session_lock = threading.Lock()
+_last_pasted_session_id = 0
 
 _history: collections.deque[dict[str, Any]] = collections.deque(maxlen=HISTORY_MAX_ENTRIES)
 
@@ -469,8 +480,8 @@ def _sync_runtime_config() -> None:
     mode_val = str(cfg.get("trigger_mode", "hold")).strip().lower()
     _trigger_mode = "toggle" if mode_val == "toggle" else "hold"
 
-    deliv_val = str(cfg.get("delivery_mode", "smart_two_phase")).strip().lower()
-    _delivery_mode = "after_check" if deliv_val == "after_check" else "smart_two_phase"
+    deliv_val = str(cfg.get("delivery_mode", "after_check")).strip().lower()
+    _delivery_mode = "smart_two_phase" if deliv_val == "smart_two_phase" else "after_check"
 
     raw_lang = cfg.get("language")
     _language = str(raw_lang).strip().lower() if raw_lang else None
@@ -502,7 +513,67 @@ def _sync_runtime_config() -> None:
         _ui.set_hud_enabled(_hud_enabled)
 
 
+def _poll_hold_key_physical_release() -> None:
+    """
+    20Hz 硬件级 HID 松键兜底检测：
+    在按住说话 (hold) 模式下，若因终端焦点切换、GPU 峰值或 EventTap 瞬时恢复导致松开 Option 的
+    FlagsChanged/KeyUp 事件丢失，连续 2 次探测到物理按键已松开即自动结束录音并触发 AI 识别上屏，
+    彻底消除松开按键后仍需按回车或二次按键的问题。
+    """
+    global _phys_release_streak, _stop_dispatched_session_id, _hotkey_phys_down
+    if not _recording or _shutting_down or _trigger_mode != "hold" or _hotkey_keycode == 57:
+        _phys_release_streak = 0
+        return
+    with _lock:
+        if not _recording:
+            _phys_release_streak = 0
+            return
+        sid = _rec_session_id
+        rec_age = time.monotonic() - _rec_start
+    if rec_age < 0.18 or _stop_dispatched_session_id == sid:
+        return
+    try:
+        key_down = bool(
+            Quartz.CGEventSourceKeyState(
+                Quartz.kCGEventSourceStateHIDSystemState, int(_hotkey_keycode)
+            )
+        )
+        if key_down and _hotkey_modifiers == 0 and _hotkey_keycode in _MODIFIER_FLAG_MAP:
+            hid_flags = int(
+                Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState)
+            )
+            if not bool(hid_flags & int(_MODIFIER_FLAG_MAP[_hotkey_keycode])):
+                key_down = False
+        if not key_down:
+            _phys_release_streak += 1
+            if _phys_release_streak >= 2 and _stop_dispatched_session_id != sid:
+                _stop_dispatched_session_id = sid
+                _hotkey_phys_down = False
+                _phys_release_streak = 0
+                print("检测到触发键已物理松开 (HID 兜底)，自动结束录音并启动 AI 识别 ...", flush=True)
+                _cmd_queue.put("stop")
+        else:
+            _phys_release_streak = 0
+    except Exception:
+        pass
+
+
+def _paste_once_for_session(session_id: int, text: str, *, is_terminal: bool) -> bool:
+    """单次录音会话严格幂等上屏锁：物理阻断同一段语音被任何异步路径重复粘贴两次。"""
+    global _last_pasted_session_id
+    with _paste_session_lock:
+        if session_id <= _last_pasted_session_id:
+            return False
+        _last_pasted_session_id = session_id
+    return paste_text(
+        text,
+        dismiss_ime=_dismiss_ime_with_esc,
+        is_terminal=is_terminal,
+    )
+
+
 def _get_current_audio_rms() -> float:
+    _poll_hold_key_physical_release()
     cap = _capture
     if not _recording or cap is None:
         return 0.0
@@ -832,7 +903,7 @@ def _live_partial_worker(
 
 
 def start_recording() -> None:
-    global _recording, _rec_session_id, _capture, _live_partial_thread
+    global _recording, _rec_session_id, _capture, _live_partial_thread, _phys_release_streak
     global _rec_start, _rec_device_name, _rec_ui_context, _current_status, _auto_stop_last_ts
     if not _model_ready or _shutting_down:
         return
@@ -841,6 +912,7 @@ def start_recording() -> None:
             return
         _rec_session_id += 1
         session_id = _rec_session_id
+        _phys_release_streak = 0
         _rec_start = time.monotonic()
         _auto_stop_last_ts = 0.0
         _rec_device_name = "unknown"
@@ -945,6 +1017,7 @@ def stop_and_transcribe() -> None:
         if not _recording:
             return
         _recording = False
+        session_id = _rec_session_id
         cap = _capture
         _capture = None
         wall_dur = max(0.0, time.monotonic() - _rec_start)
@@ -1071,10 +1144,19 @@ def stop_and_transcribe() -> None:
 
             if _post_process_enabled:
                 _current_status = "checking"
-                if _delivery_mode == "smart_two_phase" and not is_terminal:
+                # 仅当用户显式开启双段式、非终端且当前焦点确认为支持零按键 AX 原子替换的原生输入框时才预贴初稿；
+                # 其余所有终端（Terminal/Rex/Ghostty/iTerm2/Warp/IDE内置终端）与 Electron 应用一律自动 AI 识别完成后一次性精准上屏。
+                allow_two_phase_here = (
+                    _delivery_mode == "smart_two_phase"
+                    and not is_terminal
+                    and can_ax_atomic_replace_focused_element()
+                )
+                if allow_two_phase_here:
                     if _personal_learning_enabled and _learning_store is not None:
                         foc_ax_el, before_paste_val = capture_focused_ax_element_and_value()
-                    draft_pasted = paste_text(draft_text, dismiss_ime=_dismiss_ime_with_esc)
+                    draft_pasted = _paste_once_for_session(
+                        session_id, draft_text, is_terminal=False
+                    )
                     paste_done_mono = time.monotonic()
 
                 if _ui is not None:
@@ -1121,14 +1203,14 @@ def stop_and_transcribe() -> None:
                 else:
                     if _personal_learning_enabled and _learning_store is not None:
                         foc_ax_el, before_paste_val = capture_focused_ax_element_and_value()
-                    paste_text(final_text, dismiss_ime=_dismiss_ime_with_esc)
+                    _paste_once_for_session(session_id, final_text, is_terminal=is_terminal)
             else:
                 res = _pipeline.self_check_and_correct(draft, enable_post_process=False)
                 final_text = (res.final_text or draft_text).strip()
                 corrected = False
                 if _personal_learning_enabled and _learning_store is not None:
                     foc_ax_el, before_paste_val = capture_focused_ax_element_and_value()
-                paste_text(final_text, dismiss_ime=_dismiss_ime_with_esc)
+                _paste_once_for_session(session_id, final_text, is_terminal=is_terminal)
         else:
             if _ui is not None:
                 _ui.show_transcribing(post_process_enabled=_post_process_enabled)
@@ -1152,7 +1234,7 @@ def stop_and_transcribe() -> None:
             corrected = final_text != draft_text
             if _personal_learning_enabled and _learning_store is not None:
                 foc_ax_el, before_paste_val = capture_focused_ax_element_and_value()
-            paste_text(final_text, dismiss_ime=_dismiss_ime_with_esc)
+            _paste_once_for_session(session_id, final_text, is_terminal=is_terminal)
 
         _append_history(
             raw_text=res.raw_text,
@@ -1332,13 +1414,11 @@ def process_hotkey_event(
 
 
 def _tap_cb(proxy, type_, event, refcon):
-    global _toggle_key_down, _hotkey_phys_down, _last_toggle_ts, _last_user_edit_mono
+    global _toggle_key_down, _hotkey_phys_down, _last_toggle_ts, _last_user_edit_mono, _stop_dispatched_session_id
     if type_ in (
         Quartz.kCGEventTapDisabledByTimeout,
         Quartz.kCGEventTapDisabledByUserInput,
     ):
-        _toggle_key_down = False
-        _hotkey_phys_down = False
         with _tap_lock:
             tap = _tap_ref
         if (
@@ -1347,11 +1427,14 @@ def _tap_cb(proxy, type_, event, refcon):
             and Quartz.CGEventTapIsEnabled(tap)
         ):
             return event
+        _toggle_key_down = False
+        _hotkey_phys_down = False
         reason = "timeout" if type_ == Quartz.kCGEventTapDisabledByTimeout else "user/system"
         print(f"event tap 被暂停 ({reason})，正在重新激活 ...", flush=True)
         if tap is not None:
             Quartz.CGEventTapEnable(tap, True)
         if _recording:
+            _stop_dispatched_session_id = _rec_session_id
             _cmd_queue.put("stop")
         return event
 
@@ -1378,6 +1461,8 @@ def _tap_cb(proxy, type_, event, refcon):
                 )
                 cmd, swallow = process_hotkey_event(type_, kc, flags, autorep)
                 if cmd is not None:
+                    if cmd == "stop":
+                        _stop_dispatched_session_id = _rec_session_id
                     _cmd_queue.put(cmd)
                 if swallow:
                     return None
@@ -1896,20 +1981,19 @@ def _background_load_models() -> None:
             _ui.show_warning(f"本地模型未就绪，请在设置中心下载模型 ({type(e).__name__})", duration=3.0)
 
 
-def _kickoff_model_load_or_auto_download(*, open_models_tab_if_missing: bool = False) -> None:
-    """若本地基础模型已就绪则立即加载；若新电脑首次安装尚未下载模型，则自动启动多源高速下载并在完成后自动热加载。"""
+def _kickoff_model_load_or_prompt(*, open_models_tab_if_missing: bool = False) -> None:
+    """若本地基础模型已就绪则立即加载；若新电脑首次安装尚未下载模型，则打开模型与引擎页供用户一键点击高速下载。"""
     global _current_status
     if _shutting_down:
         return
     missing = _missing_required_model_keys()
     if missing:
         _current_status = "loading" if _tap_ready else "needs_permission"
-        if _ui is not None and _tap_ready:
-            _ui.show_loading("正在高速下载离线模型...", show_hud=False)
+        if _ui is not None:
+            _ui.set_status(_current_status)
         if _settings_ctrl is not None:
-            print(f"检测到新环境尚缺本地基础离线模型 {missing}，已自动启动多源高速断点续传下载...", flush=True)
-            _settings_ctrl.ensure_models_downloading(missing)
-            if open_models_tab_if_missing and _tap_ready:
+            _settings_ctrl.refresh_all()
+            if open_models_tab_if_missing:
                 _settings_ctrl.show(initial_tab=3)
         return
     if _tap_ready and not _model_loading_started:
@@ -1917,14 +2001,21 @@ def _kickoff_model_load_or_auto_download(*, open_models_tab_if_missing: bool = F
 
 
 def _on_models_downloaded() -> None:
-    """设置中心下载完任意模型后的回调：若此前等待基础模型则自动热加载上线；若已在运行则通知管线热切换。"""
+    """设置中心下载完任意模型后的回调：若此前等待基础模型则立即热加载上线；若已在运行则通知管线热切换。"""
+    global _tap_ready
     if _pipeline is not None:
         try:
             _pipeline.reload_if_changed(verbose=True)
         except Exception:
             pass
-    if not _model_ready and _tap_ready:
-        _kickoff_model_load_or_auto_download(open_models_tab_if_missing=False)
+    if not _tap_ready:
+        _create_event_tap_locked_install(enable_now=False)
+    if not _model_ready and not _missing_required_model_keys():
+        if _tap_ready:
+            _kickoff_model_load_once()
+        else:
+            # 即使辅助功能尚未勾选，也先在后台把刚下载好的模型预热进内存，用户勾选辅助功能瞬间 0 秒即用
+            _kickoff_model_load_once()
 
 
 def _kickoff_model_load_once() -> None:
@@ -1958,12 +2049,14 @@ def _consume_ipc_command_if_present() -> None:
 
 
 def _on_main_tick() -> None:
-    """主线程 4Hz 定时检查：退出信号、二次唤起 IPC、缺失权限自动恢复探测与 event tap 重建。"""
+    """主线程 4Hz 定时检查：退出信号、HID 松键兜底、二次唤起 IPC、缺失权限自动恢复探测与 event tap 重建。"""
     global _need_rebuild, _pending_ipc_check, _last_perm_probe_mono
     if _shutting_down:
         if _ui is not None:
             _ui.stop()
         return
+
+    _poll_hold_key_physical_release()
 
     if _pending_ipc_check or runtime_paths.get_ipc_command_file().exists():
         _pending_ipc_check = False
@@ -1971,14 +2064,14 @@ def _on_main_tick() -> None:
 
     if not _tap_ready:
         now_m = time.monotonic()
-        if (now_m - _last_perm_probe_mono) >= 1.5:
+        if (now_m - _last_perm_probe_mono) >= 1.2:
             _last_perm_probe_mono = now_m
             if _create_event_tap_locked_install(enable_now=_model_ready):
-                print("检测到系统权限已就绪，自动热挂载全局快捷键并检查本地离线模型！", flush=True)
+                print("检测到系统辅助功能权限已就绪，自动热挂载全局快捷键！", flush=True)
                 if _settings_ctrl is not None:
                     _settings_ctrl.refresh_all()
                 if not _model_loading_started:
-                    _kickoff_model_load_or_auto_download(open_models_tab_if_missing=True)
+                    _kickoff_model_load_or_prompt(open_models_tab_if_missing=True)
                 elif _model_ready:
                     _activate_after_model_load()
     elif _need_rebuild:
@@ -2299,15 +2392,36 @@ def main(argv: list[str] | None = None) -> None:
             on_models_downloaded=_on_models_downloaded,
         )
 
+        # 拖拽到 /Applications 首次打开时，免管理员密码自动配置开机自启与 ~/.local/bin/voice
+        try:
+            init_cfg = _read_config_direct()
+            if not init_cfg.get("first_launch_bootstrapped"):
+                bundle_p = runtime_paths.get_app_bundle_path()
+                if bundle_p is not None and str(bundle_p).startswith("/Applications/"):
+                    set_launch_agent_enabled(True)
+                    local_bin = Path.home() / ".local" / "bin"
+                    local_bin.mkdir(parents=True, exist_ok=True)
+                    cli_wrapper = local_bin / "voice"
+                    cli_wrapper.write_text(
+                        f'#!/bin/bash\nexec "{bundle_p}/Contents/MacOS/XsserInput" --cli "$@"\n',
+                        encoding="utf-8",
+                    )
+                    os.chmod(cli_wrapper, 0o755)
+                _update_config_file({"first_launch_bootstrapped": True})
+        except Exception:
+            pass
+
+        # 若尚未获得麦克风权限，首次启动自动弹出 macOS 原生一键"允许"提示（无需进系统设置）
+        mic_granted, mic_st = check_microphone_permission()
+        if not mic_granted and mic_st == 0:
+            request_microphone_permission()
+
         if not tap_ok:
             _ui.set_status("needs_permission")
             print(
-                "尚未授予辅助功能/输入监控权限，已打开设置中心引导授权（授权后自动热挂载，无需重启）。",
+                "尚未授予辅助功能权限，已打开设置中心引导授权（仅需开启辅助功能 1 项开关，授权后自动热挂载）。",
                 flush=True,
             )
-            missing_boot = _missing_required_model_keys()
-            if missing_boot:
-                _settings_ctrl.ensure_models_downloading(missing_boot)
             _settings_ctrl.show(initial_tab=0)
         else:
             print(
@@ -2315,7 +2429,7 @@ def main(argv: list[str] | None = None) -> None:
                 flush=True,
             )
             missing_boot = _missing_required_model_keys()
-            _kickoff_model_load_or_auto_download(open_models_tab_if_missing=True)
+            _kickoff_model_load_or_prompt(open_models_tab_if_missing=True)
             if not missing_boot and (args.open_settings or not args.background):
                 _settings_ctrl.show(initial_tab=0)
 
